@@ -53,7 +53,13 @@
   #panel.collapsed #panelHandle .sum { display:block; }
   #panel.collapsed.dragging { transform:translateX(-50%) translateY(var(--dy, 0px)); }
   #panel:not(.collapsed).dragging { transform:translateY(var(--dy, 0px)); }
-  .prow { display:flex; gap:8px; flex-wrap:wrap; align-items:end; margin-bottom:8px; }
+  .selinfo { display:flex; align-items:center; justify-content:space-between; gap:8px; background:#fff8c4; border:1px solid #f0d000;
+    border-radius:8px; padding:4px 4px 4px 10px; margin-bottom:8px; font-size:14px; }
+  .selinfo span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .selinfo .btn { min-height:32px; padding:3px 10px; box-shadow:none; font-size:13px; white-space:nowrap; }
+  .flist .isl { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:13px; margin-top:6px; padding-top:6px; border-top:1px dashed var(--line); }
+  .flist .isl .btn { min-height:30px; padding:3px 8px; box-shadow:none; font-size:12px; }
+  .prow { gap:8px; flex-wrap:wrap; align-items:end; margin-bottom:8px; }
   .prow label { display:flex; flex-direction:column; font-size:13px; font-weight:600; color:var(--fg); gap:2px; flex:1 1 140px; min-width:0; }
   .prow select, .prow input[type=text], .prow input[type=number] { width:100%; padding:6px; font-size:16px; font-weight:normal; border-radius:6px; border:1px solid #ccc; background:var(--bg); color:var(--fg); min-height:38px; }
   .dwrap { display:flex; gap:6px; position:relative; }
@@ -138,6 +144,10 @@
   <button id="panelHandle" type="button" aria-expanded="true" aria-controls="panelBody" aria-label="Pienennä ohjauspaneeli" title="Pyyhkäise alas pienentääksesi, ylös avataksesi">
     <span class="bar"></span><span class="sum" id="panelSummary"></span></button>
   <div class="pbody" id="panelBody">
+    <div id="selInfo" class="selinfo" style="display:none">
+      <span>📍 <b id="selName"></b></span>
+      <button class="btn" type="button" id="selClear" aria-label="Poista pellon valinta">✕ Kaikki pellot</button>
+    </div>
     <div class="prow">
       <label>Indeksi<select id="selIndex"></select></label>
       <label>Päivä<select id="selDate"><option value="">–</option></select></label>
@@ -213,7 +223,7 @@
     </div>
     <p class="hint">Vienti tallentaa pellot Shapefile-muodossa ZIP-pakettina (pellot_shp.zip: .shp, .shx, .dbf, .prj) ETRS-TM35FIN-koordinaatistossa, jonka avaavat esim. QGIS ja maatilaohjelmat.</p>
     <p class="hint"><b>Tuonti:</b> valitse ZIP-paketti tai pelkkä .shp-tiedosto (tai useampi osa kerralla). Jos samannimisiä .dbf- tai .prj-tiedostoja puuttuu, ohjelma pyytää valitsemaan kansion ja hakee ne sieltä. ZIP-paketin sisällä tiedostot voivat olla alikansioissa. Tuetut koordinaatistot: WGS84, ETRS89, ETRS-TM35FIN, UTM, ETRS-GK ja Web Mercator; ilman .prj-tiedostoa koordinaatisto päätellään. Pellon nimeksi otetaan sarake NIMI, NAME tai peruslohkotunnus, muuten tiedoston nimi. Lohkojen reiät tuodaan saarekkeina.</p>
-    <p class="hint"><b>Saarekkeet</b> (🏝 Lisää saareke) ovat pellon sisäisiä alueita, esim. kivikko, lato tai märkä painanne. Ne eivät ole mukana indeksin keskiarvossa, väriskaalan laskennassa eikä pinta-alassa. Saareketta napauttamalla sitä voi muokata tai sen voi poistaa.</p>
+    <p class="hint"><b>Saarekkeet</b> (🏝 Lisää saareke) ovat pellon sisäisiä alueita, esim. kivikko, lato tai märkä painanne. Ne eivät ole mukana indeksin keskiarvossa, väriskaalan laskennassa eikä pinta-alassa. Saarekkeita voi muokata ja poistaa alla pellon kohdalta.</p>
   </div>
 </dialog>
 
@@ -238,7 +248,8 @@
         <li>Paina <b>✏️ Piirrä pelto</b> ja napauta kartalle pellon kulmapisteet. Lopuksi paina <b>Valmis</b> tai napauta ensimmäistä pistettä.</li>
         <li>Anna pellolle nimi. Ohjelma hakee kuvat ja laskee pellon pilvisyyden jokaiselle kuvauspäivälle.</li>
         <li>Pelto väritetään valitulla indeksillä. Oletuksena näytetään viimeisin pilvetön päivä.</li>
-        <li>Napauta peltoa, niin näet keskiarvon, mediaanin, vaihteluvälin ja arvon napautetussa kohdassa.</li>
+        <li>Pellon kohdalla kartalla näkyy indeksin keskiarvo ja päivä, jolta kuva on. Jos pellolla on pilvistä valittuna päivänä, näytetään sen viimeisin pilvetön kuva ennen valittua päivää.</li>
+        <li>Napauta peltoa: pelto korostuu keltaisella, ja päivävalikossa näkyvät vain sen pilvettömät päivät (pilvisyysprosentteineen). Näet myös keskiarvon, mediaanin, vaihteluvälin ja arvon napautetussa kohdassa. Valinta poistuu, kun napautat karttaa pellon ulkopuolelta tai painat <b>✕ Kaikki pellot</b>.</li>
       </ol>
       <p>Kuvat ovat Sentinel-2-satelliitista, ja niiden tarkkuus on 10 m (punareuna- ja SWIR-kaistat 20 m). Samasta paikasta saadaan kuva 2–5 päivän välein, jos taivas on pilvetön.</p>
     </div>
@@ -246,7 +257,7 @@
     <div class="card">
       <h3 id="h-pellot">Pellot</h3>
       <ul>
-        <li><b>🌾 Pellot</b> avaa listan, josta pellon voi näyttää kartalla, muokata, nimetä uudelleen tai poistaa.</li>
+        <li><b>🌾 Pellot</b> avaa listan, josta pellon voi näyttää kartalla, muokata, nimetä uudelleen tai poistaa. Muokkaus tehdään vain tästä listasta.</li>
         <li><b>Rajan muokkaus:</b> raahaa kulmapisteitä. Uuden pisteen saat raahaamalla sivun keskellä olevaa katkoviivaympyrää. Pisteen voi poistaa napauttamalla sitä ja painamalla <b>Poista valittu piste</b>.</li>
         <li><b>⟳ Hae kuvat</b> hakee uudet kuvat. <b>📍</b> näyttää oman sijaintisi.</li>
         <li>Pellot tallentuvat tämän laitteen selaimen muistiin. Siirrä ne toiselle laitteelle Shapefile-viennillä ja -tuonnilla.</li>
@@ -257,8 +268,8 @@
       <h3 id="h-saar">Saarekkeet</h3>
       <p>Saareke on pellon sisäinen alue, jota ei haluta mukaan laskentaan, esim. kivikko, lato, ojan levennys tai märkä painanne.</p>
       <ul>
-        <li>Napauta peltoa ja valitse <b>Lisää saareke</b>, tai valitse Pellot-listasta <b>🏝 Lisää saareke</b>. Piirrä alue pellon sisälle.</li>
-        <li>Saareke näkyy oranssina katkoviivana. Sitä napauttamalla voit muokata tai poistaa sen.</li>
+        <li>Valitse Pellot-listasta <b>🏝 Lisää saareke</b> ja piirrä alue pellon sisälle.</li>
+        <li>Saareke näkyy oranssina katkoviivana. Saarekkeita muokataan ja poistetaan Pellot-listasta pellon kohdalta.</li>
         <li>Saarekkeen alue ei ole mukana keskiarvossa, väriskaalassa eikä pinta-alassa. Muutos ei vaadi uutta kuvahakua.</li>
       </ul>
     </div>

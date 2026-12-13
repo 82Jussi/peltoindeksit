@@ -76,7 +76,8 @@
     dates: [],        // [{date, clear, total, avgCloud}]
     date: '', cmpDate: '', compare: false,
     results: {},      // fieldId -> tulos
-    searchToken: 0, viewToken: 0
+    searchToken: 0, viewToken: 0,
+    sel: null         // kartalta valittu pelto (id) – päivävalikossa vain sen pilvettömät päivät
   };
   fields.forEach(prepField);
 
@@ -105,13 +106,17 @@
   // Kartan koko päivitetään, jos otsikkopalkin korkeus muuttuu (esim. puhelimen kääntö)
   new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 
-  function fieldStyle() { return { color: '#ffffff', weight: 2, opacity: 0.95, fillOpacity: 0.04, fillColor: '#fff' }; }
+  function fieldStyle(f) {
+    return f && RT.sel === f.id
+      ? { color: '#ffeb3b', weight: 4, opacity: 1, fillOpacity: 0.04, fillColor: '#fff' }   // valittu pelto
+      : { color: '#ffffff', weight: 2, opacity: 0.95, fillOpacity: 0.04, fillColor: '#fff' };
+  }
   function holeStyle() { return { color: '#ffb74d', weight: 2, opacity: 1, dashArray: '5 5', fillColor: '#000', fillOpacity: 0.12 }; }
   const fieldLatLngs = f => [f.coords].concat(f.holes || []);
   function addFieldLayer(f) {
-    f.layer = L.polygon(fieldLatLngs(f), fieldStyle()).addTo(fieldGroup);
+    f.layer = L.polygon(fieldLatLngs(f), fieldStyle(f)).addTo(fieldGroup);
     f.layer.bindTooltip(esc(f.name), { permanent: true, direction: 'center', className: 'flabel' });
-    f.layer.on('click', e => { if (draw) return; openFieldPopup(f, e.latlng); });
+    f.layer.on('click', e => { if (draw) return; L.DomEvent.stopPropagation(e); selectField(f, e.latlng); });
     drawHoleLayers(f);
   }
   // Saarekkeet omina kerroksinaan (katkoviiva), jotta niitä voi napauttaa, muokata ja poistaa
@@ -119,7 +124,7 @@
     (f.holeLayers || []).forEach(l => fieldGroup.removeLayer(l));
     f.holeLayers = (f.holes || []).map((h, i) => {
       const l = L.polygon(h, holeStyle()).addTo(fieldGroup);
-      l.on('click', e => { if (draw) return; L.DomEvent.stopPropagation(e); openHolePopup(f, i, e.latlng); });
+      l.on('click', e => { if (draw) return; L.DomEvent.stopPropagation(e); selectField(f, e.latlng); });
       return l;
     });
   }
@@ -152,7 +157,8 @@
   function updateSummary() {
     const d = RT.date ? fmtDate(RT.date) : '–';
     const cmp = RT.compare && RT.cmpDate && RT.cmpDate !== RT.date ? ` vs. ${fmtDate(RT.cmpDate)}` : '';
-    $('panelSummary').textContent = `▲ ${S.index} · ${d}${cmp}`;
+    const sf = selField();
+    $('panelSummary').textContent = `▲ ${sf ? sf.name + ' · ' : ''}${S.index} · ${d}${cmp}`;
   }
   function setCollapsed(c) {
     panel.classList.toggle('collapsed', c);
@@ -194,14 +200,17 @@
 
   selIndex.addEventListener('change', () => { S.index = selIndex.value; saveSettings(); refreshView(); });
   selScale.addEventListener('change', () => { S.scale = selScale.value; saveSettings(); renderAll(); });
-  selDate.addEventListener('change', () => { RT.date = selDate.value; refreshView(); });
-  selCmpDate.addEventListener('change', () => { RT.cmpDate = selCmpDate.value; refreshView(); });
+  selDate.addEventListener('change', () => { if (!selDate.value) return; RT.date = selDate.value; map.closePopup(); refreshView(); });
+  selCmpDate.addEventListener('change', () => { if (!selCmpDate.value) return; RT.cmpDate = selCmpDate.value; map.closePopup(); refreshView(); });
+  $('selClear').addEventListener('click', () => selectField(null));
   $('chkCompare').addEventListener('change', e => {
     RT.compare = e.target.checked; $('cmpWrap').style.display = RT.compare ? '' : 'none';
-    if (RT.compare && !RT.cmpDate) {
-      const i = RT.dates.findIndex(d => d.date === RT.date);
-      const other = RT.dates[i + 1] || RT.dates[i - 1];
-      if (other) { RT.cmpDate = other.date; selCmpDate.value = other.date; }
+    if (RT.compare && (!RT.cmpDate || RT.cmpDate === RT.date)) {
+      const list = menuDates().map(d => d.date);
+      const cur = selDate.value || RT.date;
+      const i = list.indexOf(cur);
+      const other = list[i + 1] || list[i - 1];
+      if (other) { RT.cmpDate = other; selCmpDate.value = other; }
     }
     refreshView();
   });
@@ -408,32 +417,79 @@
   function isClear(sc) { return sc && sc.coverPct >= MIN_COVER && sc.cloudPct !== null && sc.cloudPct <= Number(S.fieldCloud); }
   function sceneFor(f, date) { return (RT.scenes[f.id] || []).find(s => s.date === date) || null; }
 
+  function selField() { return fields.find(f => f.id === RT.sel) || null; }
+  const clearScenes = f => (RT.scenes[f.id] || []).filter(isClear); // uusin ensin
+  /* Pellolla näytettävä päivä: valittu päivä, jos se on pellolle pilvetön, muuten
+     viimeisin pilvetön päivä ennen sitä. Näin jokainen pelto näyttää aina tuoreimman
+     käyttökelpoisen kuvan, ja päivä näkyy pellon kohdalla kartalla. */
+  function effDate(f, date) {
+    if (!date) return null;
+    const sc = clearScenes(f).find(s => s.date <= date);
+    return sc ? sc.date : null;
+  }
+  // Päivävalikon sisältö: valitun pellon pilvettömät päivät, muuten kaikkien peltojen pilvettömät päivät
+  function menuDates() {
+    const sf = selField();
+    if (sf) return clearScenes(sf).map(s => ({ date: s.date, cloud: s.cloudPct }));
+    return RT.dates.map(d => ({ date: d.date }));
+  }
+
   function buildDates() {
-    const map_ = {};
-    fields.forEach(f => (RT.scenes[f.id] || []).forEach(sc => {
-      const e = map_[sc.date] = map_[sc.date] || { date: sc.date, clear: 0, total: fields.length, cl: [] };
-      if (isClear(sc)) { e.clear++; e.cl.push(sc.cloudPct); }
-    }));
-    RT.dates = Object.values(map_).filter(e => e.clear > 0).sort((a, b) => b.date.localeCompare(a.date));
-    RT.dates.forEach(e => e.avgCloud = e.cl.reduce((s, v) => s + v, 0) / e.cl.length);
-    const label = e => `${fmtDate(e.date)}` + (fields.length > 1 ? ` · ${e.clear}/${e.total} peltoa` : '') + ` · pilvi ${Math.round(e.avgCloud)} %`;
-    selDate.innerHTML = ''; selCmpDate.innerHTML = '';
-    RT.dates.forEach(e => { selDate.add(new Option(label(e), e.date)); selCmpDate.add(new Option(label(e), e.date)); });
+    const set = new Set();
+    fields.forEach(f => clearScenes(f).forEach(sc => set.add(sc.date)));
+    RT.dates = [...set].sort((a, b) => b.localeCompare(a)).map(date => ({ date }));
+    if (RT.sel && !selField()) RT.sel = null;
     if (!RT.dates.length) {
-      selDate.add(new Option('Ei pilvettömiä päiviä', ''));
+      fillDateMenus();
       RT.date = ''; clearView();
       if (fields.length) setStatus(`Ei pilvettömiä kuvia välillä ${fmtDate(S.start)}–${fmtDate(S.end)} (raja ${S.fieldCloud} %). Pidennä aikaväliä tai nosta pilvisyysrajaa asetuksista.`);
       return;
     }
     if (!RT.dates.some(d => d.date === RT.date)) RT.date = RT.dates[0].date; // oletuksena viimeisin
-    selDate.value = RT.date;
-    if (!RT.dates.some(d => d.date === RT.cmpDate)) RT.cmpDate = (RT.dates[1] || RT.dates[0]).date;
-    selCmpDate.value = RT.cmpDate;
+    if (!RT.dates.some(d => d.date === RT.cmpDate) || RT.cmpDate === RT.date) RT.cmpDate = (RT.dates[1] || RT.dates[0]).date;
+    fillDateMenus();
     refreshView();
   }
 
+  /* Täyttää päivävalikot. Valitulla pellolla valikko näyttää pellon oman päivän
+     (sen, jolta pellon kuva on), mutta ei muuta muiden peltojen näkymää ennen kuin
+     käyttäjä valitsee päivän itse. */
+  function fillDateMenus() {
+    const sf = selField();
+    const list = menuDates();
+    const lbl = d => fmtDate(d.date) + (d.cloud !== undefined && d.cloud !== null ? ` · pilvi ${Math.round(d.cloud)} %` : '');
+    [selDate, selCmpDate].forEach((sel, k) => {
+      const cur = k === 0 ? RT.date : RT.cmpDate;
+      sel.innerHTML = '';
+      if (!list.length) { sel.add(new Option(sf ? 'Ei pilvettömiä päiviä tälle pellolle' : 'Ei pilvettömiä päiviä', '')); return; }
+      list.forEach(d => sel.add(new Option(lbl(d), d.date)));
+      const want = sf ? effDate(sf, cur) : cur;
+      if (want && list.some(d => d.date === want)) sel.value = want;
+      else {
+        const ph = new Option(`– valitse (${cur ? 'ei pilvetöntä ≤ ' + fmtDate(cur) : 'ei päivää'}) –`, '');
+        ph.disabled = true; sel.insertBefore(ph, sel.firstChild); sel.value = '';
+      }
+    });
+    $('selInfo').style.display = sf ? '' : 'none';
+    if (sf) $('selName').textContent = `${sf.name}: ${list.length} pilvetöntä päivää`;
+    updateSummary();
+  }
+
+  // Pellon valinta kartalta (null = poista valinta)
+  function selectField(f, latlng) {
+    const prev = selField();
+    RT.sel = f ? f.id : null;
+    if (prev && prev.layer) prev.layer.setStyle(fieldStyle(prev));
+    if (f && f.layer) { f.layer.setStyle(fieldStyle(f)); f.layer.bringToFront(); (f.holeLayers || []).forEach(l => l.bringToFront()); }
+    if (!f) map.closePopup();
+    fillDateMenus();
+    if (f) openFieldPopup(f, latlng);
+  }
+  map.on('click', () => { if (!draw && RT.sel) selectField(null); });
+
   // ---------- Indeksien lataus ja näyttö ----------
   async function computeFor(f, date) {
+    if (!date) return { state: 'none' };
     const sc = sceneFor(f, date);
     if (!sc) return { state: 'none' };
     if (!isClear(sc)) return { state: 'cloudy', cloud: sc.cloudPct, cover: sc.coverPct };
@@ -445,7 +501,7 @@
     for (let k = 0; k < bad.length; k++) bad[k] = C.SCL_BAD.has(scl[k]) ? 1 : 0;
     const mask = S.mask ? Uint8Array.from(bad, b => b ? 0 : 1) : null;
     const values = C.computeIndex(S.index, bands, mask);
-    return { state: 'ok', values, bad: S.mask ? bad : null, stats: C.stats(values, f.grid.inner), cloud: sc.cloudPct, item: sc.item };
+    return { state: 'ok', date, values, bad: S.mask ? bad : null, stats: C.stats(values, f.grid.inner), cloud: sc.cloudPct, item: sc.item };
   }
 
   function clearView() {
@@ -463,10 +519,11 @@
     const res = {};
     await pool(fields.map(f => async () => {
       try {
-        const a = await computeFor(f, RT.date);
+        const a = await computeFor(f, effDate(f, RT.date));
         const r = { a };
         if (cmp) {
-          r.b = await computeFor(f, RT.cmpDate);
+          const db = effDate(f, RT.cmpDate);
+          r.b = db && db === a.date ? { state: 'same' } : await computeFor(f, db);
           if (a.state === 'ok' && r.b.state === 'ok') {
             const d = new Float32Array(a.values.length);
             for (let k = 0; k < d.length; k++) d[k] = a.values[k] - r.b.values[k];
@@ -512,23 +569,25 @@
     return out;
   }
 
+  const shortDate = d => { const [y, m, dd] = d.split('-'); return `${+dd}.${+m}.`; };
   function renderAll() {
     overlayGroup.clearLayers();
     if (!RT.date) return;
     const def = C.INDICES[S.index], cmp = RT.resultCmp;
     const ranges = rangesFor();
     const cmap = cmp ? 'diff' : def.cmap;
-    let shown = 0, cloudy = 0, none = 0, errors = 0;
+    let shown = 0, none = 0, errors = 0;
+    const usedA = new Set(), usedB = new Set();
     fields.forEach(f => {
       const r = RT.results[f.id];
       if (!r) { f.layer.setTooltipContent(esc(f.name)); return; }
       let label;
       if (r.a.state !== 'ok') {
-        if (r.a.state === 'cloudy') { cloudy++; label = `pilvinen (${fmt(r.a.cloud, 0)} %)`; }
-        else if (r.a.state === 'error') { errors++; label = 'latausvirhe'; }
-        else { none++; label = 'ei kuvaa tältä päivältä'; }
+        if (r.a.state === 'error') { errors++; label = 'latausvirhe'; }
+        else { none++; label = `ei pilvetöntä kuvaa ≤ ${fmtDate(RT.date)}`; }
       } else if (cmp && !r.diffStats) {
-        label = r.b && r.b.state === 'cloudy' ? 'vertailupäivä pilvinen' : 'ei vertailukuvaa';
+        label = `${S.index} ${fmt(r.a.stats ? r.a.stats.mean : NaN)} · ${fmtDate(r.a.date)}<br>` +
+          (r.b && r.b.state === 'same' ? 'ei aiempaa vertailukuvaa' : 'ei vertailukuvaa');
         none++;
       } else {
         const vals = cmp ? r.diff : r.a.values, st = cmp ? r.diffStats : r.a.stats;
@@ -539,22 +598,31 @@
           cv.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
           L.imageOverlay(cv.toDataURL(), img.bounds, { opacity: Number(S.opacity), pane: 'indexPane', interactive: false }).addTo(overlayGroup);
           shown++;
-          label = cmp ? `Δ${S.index} ${fmtSigned(st.mean)}` : `${S.index} ${fmt(st.mean)}`;
+          usedA.add(r.a.date); if (cmp) usedB.add(r.b.date);
+          label = cmp
+            ? `Δ${S.index} ${fmtSigned(st.mean)} · ${shortDate(r.a.date)}–${fmtDate(r.b.date)}`
+            : `${S.index} ${fmt(st.mean)} · ${fmtDate(r.a.date)}`;
         } else { label = 'ei kelvollisia pikseleitä'; }
       }
       f.layer.setTooltipContent(`<b>${esc(f.name)}</b><br>${label}`);
     });
+    RT.usedA = usedA; RT.usedB = usedB;
     renderLegend(ranges._global, cmap, cmp);
-    const parts = [`${fmtDate(RT.date)}${cmp ? ' vs. ' + fmtDate(RT.cmpDate) : ''}: ${shown}/${fields.length} peltoa näytetty`];
-    if (cloudy) parts.push(`${cloudy} pilvinen`);
-    if (none) parts.push(`${none} ilman kuvaa`);
-    if (errors) parts.push(`${errors} virhettä`);
-    setStatus(parts.join(' · ') + '. Napauta peltoa nähdäksesi tiedot.');
+    const sameDay = usedA.size <= 1 && [...usedA][0] === RT.date;
+    let msg = `${shown}/${fields.length} peltoa näytetty`;
+    msg += sameDay ? ` (${fmtDate(RT.date)}${cmp ? ' vs. ' + fmtDate(RT.cmpDate) : ''})` : ` – kukin pelto viimeisimmällä pilvettömällä kuvalla ≤ ${fmtDate(RT.date)}`;
+    if (none) msg += ` · ${none} ilman kuvaa`;
+    if (errors) msg += ` · ${errors} virhettä`;
+    setStatus(msg + '. Napauta peltoa nähdäksesi sen päivät ja tiedot.');
   }
 
   function renderLegend(range, cmap, cmp) {
     const lg = $('legend');
-    const title = cmp ? `Muutos Δ${S.index} (${fmtDate(RT.date)} − ${fmtDate(RT.cmpDate)})` : `${S.index} ${fmtDate(RT.date)}`;
+    const one = s => s && s.size === 1 ? [...s][0] : null;
+    const da = one(RT.usedA), dbb = one(RT.usedB);
+    const title = cmp
+      ? `Muutos Δ${S.index}` + (da && dbb ? ` (${fmtDate(da)} − ${fmtDate(dbb)})` : ' (päivät pellon kohdalla)')
+      : `${S.index}` + (da ? ` ${fmtDate(da)}` : ' (päivä pellon kohdalla)');
     let lo, hi;
     if (range) { lo = cmp ? fmtSigned(range[0]) : fmt(range[0]); hi = cmp ? fmtSigned(range[1]) : fmt(range[1]); }
     else { lo = cmp ? 'lasku' : 'matala'; hi = cmp ? 'nousu' : 'korkea'; }
@@ -574,7 +642,7 @@
     if (f.holes && f.holes.length) rows += `<tr><td>Saarekkeet</td><td>${f.holes.length} kpl, ${fmt(f.grid.holeAreaHa, 2)} ha (ei laskennassa)</td></tr>`;
     if (r && r.a.state === 'ok' && r.a.stats) {
       const st = r.a.stats;
-      rows += `<tr><td>Päivä</td><td>${fmtDate(RT.date)} (pilvi ${fmt(r.a.cloud, 0)} %)</td></tr>
+      rows += `<tr><td>Päivä</td><td>${fmtDate(r.a.date)} (pilvi ${fmt(r.a.cloud, 0)} %)</td></tr>
         <tr><td>${S.index} keskiarvo</td><td><b>${fmt(st.mean, 3)}</b></td></tr>
         <tr><td>Mediaani</td><td>${fmt(st.median, 3)}</td></tr>
         <tr><td>Vaihtelu 2–98 %</td><td>${fmt(st.p2)} … ${fmt(st.p98)}</td></tr>
@@ -582,45 +650,25 @@
       if (latlng) rows += `<tr><td>Arvo tässä</td><td>${fmt(C.valueAt(f.grid, r.a.values, latlng.lat, latlng.lng), 3)}</td></tr>`;
       if (cmp && r.b && r.b.state === 'ok' && r.diffStats) {
         rows += `<tr><td colspan="2"><hr style="margin:4px 0"></td></tr>
-          <tr><td>Vertailu ${fmtDate(RT.cmpDate)}</td><td>${fmt(r.b.stats.mean, 3)}</td></tr>
+          <tr><td>Vertailu ${fmtDate(r.b.date)}</td><td>${fmt(r.b.stats.mean, 3)}</td></tr>
           <tr><td>Muutos keskiarvo</td><td><b>${fmtSigned(r.diffStats.mean, 3)}</b></td></tr>
           <tr><td>Muutos 2–98 %</td><td>${fmtSigned(r.diffStats.p2)} … ${fmtSigned(r.diffStats.p98)}</td></tr>`;
         if (latlng) rows += `<tr><td>Muutos tässä</td><td>${fmtSigned(C.valueAt(f.grid, r.diff, latlng.lat, latlng.lng), 3)}</td></tr>`;
       } else if (cmp) {
-        rows += `<tr><td>Vertailu</td><td>${r.b && r.b.state === 'cloudy' ? 'pilvinen' : 'ei kuvaa'}</td></tr>`;
+        rows += `<tr><td>Vertailu</td><td>${r.b && r.b.state === 'same' ? 'ei aiempaa pilvetöntä kuvaa' : 'ei kuvaa'}</td></tr>`;
       }
       const rg = ranges[f.id];
       if (rg) rows += `<tr><td>Väriskaala</td><td>${cmp ? fmtSigned(rg[0]) : fmt(rg[0])} … ${cmp ? fmtSigned(rg[1]) : fmt(rg[1])}</td></tr>`;
-    } else if (r && r.a.state === 'cloudy') {
-      rows += `<tr><td>${fmtDate(RT.date)}</td><td>pilvinen (${fmt(r.a.cloud, 0)} %)</td></tr>`;
     } else if (RT.date) {
-      rows += `<tr><td>${fmtDate(RT.date)}</td><td>ei kuvaa</td></tr>`;
+      rows += `<tr><td>Päivä</td><td>ei pilvetöntä kuvaa ≤ ${fmtDate(RT.date)}</td></tr>`;
     }
-    const nClear = (RT.scenes[f.id] || []).filter(isClear).length;
+    const nClear = clearScenes(f).length;
     rows += `<tr><td>Pilvettömiä päiviä</td><td>${nClear}</td></tr>`;
     const html = `<div class="pop"><b>${esc(f.name)}</b><table>${rows}</table>
-      <div class="acts"><button type="button" data-act="edit">Muokkaa rajaa</button><button type="button" data-act="island">Lisää saareke</button><button type="button" data-act="rename">Nimeä</button><button type="button" data-act="delete">Poista</button></div></div>`;
-    const pop = L.popup({ maxWidth: 300 }).setLatLng(latlng || f.layer.getBounds().getCenter()).setContent(html).openOn(map);
-    const el = pop.getElement();
-    el.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
-      map.closePopup(); fieldAction(f, b.dataset.act);
-    }));
+      <div class="hint" style="margin:4px 0 0">Päivävalikossa näkyvät nyt vain tämän pellon pilvettömät päivät. Napauta karttaa pellon ulkopuolelta poistaaksesi valinnan. Muokkaus: 🌾 Pellot.</div></div>`;
+    L.popup({ maxWidth: 300, autoPan: true }).setLatLng(latlng || f.layer.getBounds().getCenter()).setContent(html).openOn(map);
   }
 
-  function openHolePopup(f, i, latlng) {
-    const h = f.holes[i]; if (!h) return;
-    const g = C.buildGrid(h);
-    const html = `<div class="pop"><b>Saareke – ${esc(f.name)}</b><table>
-      <tr><td>Pinta-ala</td><td>${fmt(g.areaHa, 2)} ha</td></tr></table>
-      <div class="hint" style="margin:4px 0 0">Saarekkeen alue ei ole mukana indeksin keskiarvossa eikä muissa luvuissa.</div>
-      <div class="acts"><button type="button" data-act="hedit">Muokkaa saareketta</button><button type="button" data-act="hdel">Poista saareke</button></div></div>`;
-    const pop = L.popup({ maxWidth: 280 }).setLatLng(latlng).setContent(html).openOn(map);
-    pop.getElement().querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
-      map.closePopup();
-      if (b.dataset.act === 'hedit') startDraw(f, { mode: 'hole', holeIdx: i });
-      else if (confirm('Poistetaanko saareke?')) { f.holes.splice(i, 1); holesChanged(f); }
-    }));
-  }
   // Saarekkeiden muutos: ruudukko uusiksi, näkymä päivitetään (ei uutta kuvahakua)
   function holesChanged(f) {
     prepField(f); updateFieldLayer(f); saveFields(); renderFieldList(); refreshView();
@@ -631,12 +679,13 @@
     else if (act === 'island') startDraw(f, { mode: 'hole' });
     else if (act === 'rename') {
       const n = prompt('Pellon nimi', f.name);
-      if (n && n.trim()) { f.name = n.trim(); saveFields(); renderAll(); if (!RT.date) f.layer.setTooltipContent(esc(f.name)); renderFieldList(); }
+      if (n && n.trim()) { f.name = n.trim(); saveFields(); renderAll(); if (!RT.date) f.layer.setTooltipContent(esc(f.name)); renderFieldList(); fillDateMenus(); }
     } else if (act === 'delete') {
       if (!confirm(`Poistetaanko pelto "${f.name}"?`)) return;
       fieldGroup.removeLayer(f.layer);
       (f.holeLayers || []).forEach(l => fieldGroup.removeLayer(l));
       fields = fields.filter(x => x !== f);
+      if (RT.sel === f.id) RT.sel = null;
       delete RT.scenes[f.id]; delete RT.results[f.id];
       saveFields(); renderFieldList(); buildDates();
     } else if (act === 'zoom') {
@@ -682,7 +731,7 @@
     map.off('click', onDrawClick);
     map.removeLayer(draw.group);
     if (draw.target) {
-      draw.target.layer.setStyle(fieldStyle());
+      draw.target.layer.setStyle(fieldStyle(draw.target));
       (draw.target.holeLayers || []).forEach(l => l.setStyle(holeStyle()));
     }
     draw = null;
@@ -767,15 +816,23 @@
       return `<li data-id="${esc(f.id)}"><b>${esc(f.name)}</b> <span class="hint">${fmt(f.grid.areaHa, 2)} ha${isl}${v}</span>
         <div class="acts"><button class="btn" type="button" data-act="zoom">🔍 Näytä</button><button class="btn" type="button" data-act="edit">✏️ Muokkaa</button>
         <button class="btn" type="button" data-act="island">🏝 Lisää saareke</button>
-        <button class="btn" type="button" data-act="rename">Nimeä</button><button class="btn danger" type="button" data-act="delete">Poista</button></div></li>`;
+        <button class="btn" type="button" data-act="rename">Nimeä</button><button class="btn danger" type="button" data-act="delete">Poista</button></div>
+        ${(f.holes || []).map((h, i) => `<div class="isl">🏝 Saareke ${i + 1} · ${fmt(C.buildGrid(h).areaHa, 2)} ha
+          <button class="btn" type="button" data-act="hedit" data-h="${i}">Muokkaa</button><button class="btn" type="button" data-act="hdel" data-h="${i}">Poista</button></div>`).join('')}</li>`;
     }).join('');
   }
   $('fieldList').addEventListener('click', e => {
     const b = e.target.closest('[data-act]'); if (!b) return;
     const f = fields.find(x => x.id === b.closest('li').dataset.id); if (!f) return;
-    if (['zoom', 'edit', 'island'].includes(b.dataset.act)) $('dlgFields').close();
-    if (b.dataset.act === 'island') map.fitBounds(f.layer.getBounds(), { padding: [40, 40], maxZoom: 17 });
-    fieldAction(f, b.dataset.act);
+    const act = b.dataset.act;
+    if (act === 'hdel') {
+      if (confirm('Poistetaanko saareke?')) { f.holes.splice(Number(b.dataset.h), 1); holesChanged(f); }
+      return;
+    }
+    if (['zoom', 'edit', 'island', 'hedit'].includes(act)) $('dlgFields').close();
+    if (['island', 'hedit', 'edit'].includes(act)) map.fitBounds(f.layer.getBounds(), { padding: [40, 40], maxZoom: 17 });
+    if (act === 'hedit') { startDraw(f, { mode: 'hole', holeIdx: Number(b.dataset.h) }); return; }
+    fieldAction(f, act);
   });
   $('btnFields').addEventListener('click', () => { renderFieldList(); $('dlgFields').showModal(); });
 
