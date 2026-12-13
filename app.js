@@ -741,22 +741,124 @@
       document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     } catch (err) { alert('Vienti epäonnistui: ' + err.message); }
   });
-  $('fileImport').addEventListener('change', async e => {
+  /* ---------- Shapefile-tuonti ----------
+     1. Käyttäjä valitsee yhden tai useamman tiedoston (esim. pelkkä pelto.shp) tai ZIP-paketin.
+     2. Jos samannimisiä osia (.dbf nimille, .prj koordinaatistolle) puuttuu, kysytään kansio:
+        selain ei anna verkkosovellukselle pääsyä saman kansion muihin tiedostoihin ilman lupaa.
+        Kansiosta haetaan vain valitun tiedoston nimiset osat.
+     3. Ilman .dbf-tiedostoa pellot nimetään tiedoston mukaan, ilman .prj-tiedostoa
+        koordinaatisto päätellään luvuista. */
+  const canPickDir = typeof window.showDirectoryPicker === 'function' || ('webkitdirectory' in document.createElement('input'));
+  let importSets = null;
+
+  function describeMissing(miss) {
+    const names = { shp: '.shp (rajat)', dbf: '.dbf (nimet)', prj: '.prj (koordinaatisto)' };
+    return miss.map(m => `<li><b>${esc(m.label)}</b>: puuttuu ${m.missing.map(x => names[x]).join(', ')}</li>`).join('');
+  }
+
+  async function finishImport(sets) {
+    const { fields: list, info } = window.PeltoShp.parseSets(sets);
+    if (!list.length) { alert('Tiedostosta ei löytynyt polygoneja.'); return; }
+    const t = Date.now().toString(36);
+    const added = list.map((g, i) => prepField({ id: 'f' + t + '_' + i, name: g.name, coords: g.coords, holes: g.holes || [] }));
+    added.forEach(f => { fields.push(f); addFieldLayer(f); });
+    saveFields(); renderFieldList();
+    map.fitBounds(fieldGroup.getBounds(), { padding: [30, 30], maxZoom: 16 });
+    const nh = added.reduce((s, f) => s + f.holes.length, 0);
+    const crs = [...new Set(info.map(x => x.crs))].join(', ');
+    setStatus(`Tuotiin ${added.length} peltoa` + (nh ? ` ja ${nh} saareketta` : '') + ` (koordinaatisto: ${crs}).`);
+    searchFields(added);
+  }
+
+  async function startImport(files) {
+    try {
+      const sets = await window.PeltoShp.collectFiles(files);
+      if (!Object.keys(sets).length) {
+        alert('Valituissa tiedostoissa ei ollut Shapefile-tiedostoja (.shp, .dbf, .prj, .shx) eikä niitä sisältävää ZIP-pakettia.');
+        return;
+      }
+      const miss = window.PeltoShp.missingParts(sets);
+      if (!miss.length) { await finishImport(sets); return; }
+      // kysytään kansiota
+      importSets = sets;
+      const required = miss.some(m => m.required);
+      $('folderList').innerHTML = describeMissing(miss);
+      $('btnFolderPick').style.display = canPickDir ? '' : 'none';
+      $('btnFolderSkip').style.display = required && !Object.values(sets).some(s => s.shp !== undefined) ? 'none' : '';
+      $('folderNoDir').style.display = canPickDir ? 'none' : '';
+      $('folderMsg').textContent = '';
+      $('dlgFolder').showModal();
+    } catch (err) { alert('Tuonti epäonnistui: ' + err.message); }
+  }
+
+  async function addFromDirectory(files) {
+    // vain tarvittavat tiedostot: samannimiset osat
+    const want = new Set(Object.keys(importSets));
+    const picked = Array.from(files).filter(f => {
+      const s = window.PeltoShp.splitName(f.webkitRelativePath || f.name);
+      return s && want.has(s.base);
+    });
+    await window.PeltoShp.collectFiles(picked, importSets);
+  }
+
+  async function readDirHandle(dir, depth) {
+    const want = new Set(Object.keys(importSets));
+    const out = [];
+    for await (const entry of dir.values()) {
+      if (entry.kind === 'file') {
+        const s = window.PeltoShp.splitName(entry.name);
+        if (s && want.has(s.base)) out.push(await entry.getFile());
+      } else if (entry.kind === 'directory' && depth < 2) {
+        out.push(...await readDirHandle(entry, depth + 1));
+      }
+    }
+    return out;
+  }
+
+  async function afterFolder() {
+    const miss = window.PeltoShp.missingParts(importSets);
+    if (miss.some(m => m.required) && !Object.values(importSets).some(s => s.shp !== undefined)) {
+      $('folderList').innerHTML = describeMissing(miss);
+      $('folderMsg').textContent = 'Kansiosta ei löytynyt .shp-tiedostoa samalla nimellä. Valitse kansio, jossa tiedostot ovat.';
+      return;
+    }
+    $('dlgFolder').close();
+    const sets = importSets; importSets = null;
+    try { await finishImport(sets); } catch (err) { alert('Tuonti epäonnistui: ' + err.message); }
+  }
+
+  $('fileImport').addEventListener('change', e => {
+    const files = Array.from(e.target.files || []); e.target.value = '';
+    if (files.length) startImport(files);
+  });
+  $('btnFolderPick').addEventListener('click', async () => {
+    if (typeof window.showDirectoryPicker === 'function') {
+      try {
+        const dir = await window.showDirectoryPicker({ mode: 'read' });
+        $('folderMsg').textContent = 'Haetaan tiedostoja…';
+        await window.PeltoShp.collectFiles(await readDirHandle(dir, 0), importSets);
+        await afterFolder();
+      } catch (err) {
+        if (err && err.name === 'AbortError') return; // käyttäjä perui
+        $('folderMsg').textContent = 'Kansion lukeminen epäonnistui: ' + err.message;
+      }
+    } else {
+      $('dirImport').click();
+    }
+  });
+  $('dirImport').addEventListener('change', async e => {
     const files = Array.from(e.target.files || []); e.target.value = '';
     if (!files.length) return;
-    try {
-      const list = await window.PeltoShp.readShapefile(files);
-      if (!list.length) { alert('Tiedostosta ei löytynyt polygoneja.'); return; }
-      const t = Date.now().toString(36);
-      const added = list.map((g, i) => prepField({ id: 'f' + t + '_' + i, name: g.name, coords: g.coords, holes: g.holes || [] }));
-      added.forEach(f => { fields.push(f); addFieldLayer(f); });
-      saveFields(); renderFieldList();
-      map.fitBounds(fieldGroup.getBounds(), { padding: [30, 30], maxZoom: 16 });
-      const nh = added.reduce((s, f) => s + f.holes.length, 0);
-      setStatus(`Tuotiin ${added.length} peltoa` + (nh ? ` ja ${nh} saareketta.` : '.'));
-      searchFields(added);
-    } catch (err) { alert('Tuonti epäonnistui: ' + err.message); }
+    try { await addFromDirectory(files); await afterFolder(); }
+    catch (err) { $('folderMsg').textContent = 'Kansion lukeminen epäonnistui: ' + err.message; }
   });
+  $('btnFolderSkip').addEventListener('click', async () => {
+    $('dlgFolder').close();
+    const sets = importSets; importSets = null;
+    try { await finishImport(sets); } catch (err) { alert('Tuonti epäonnistui: ' + err.message); }
+  });
+  $('btnFolderCancel').addEventListener('click', () => { importSets = null; $('dlgFolder').close(); });
+
 
   // ---------- Asetukset ----------
   function fillSettings() {

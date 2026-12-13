@@ -11,32 +11,124 @@
     'PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",27.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]';
 
   // ---------- Koordinaatistot ----------
-  /* Palauttaa muunnosfunktion (x,y) -> [lat,lon] .prj-tekstin perusteella.
-     Jos .prj puuttuu, päätellään koordinaattien suuruudesta. */
-  function makeToLatLon(prjText, sampleX, sampleY) {
-    const t = (prjText || '').toUpperCase();
-    if (t) {
-      if (/TM35FIN|3067/.test(t)) return (x, y) => C.utm2ll(x, y, 35, false);
-      let m = /UTM[_ ]?ZONE[_ ]?(\d{1,2})\s*([NS])?/.exec(t);
-      if (m) { const south = m[2] === 'S'; const z = +m[1]; return (x, y) => C.utm2ll(x, y, z, south); }
-      if (/TRANSVERSE_MERCATOR/.test(t)) {
-        const cm = /CENTRAL_MERIDIAN"\s*,\s*([-\d.]+)/.exec(t);
-        const fe = /FALSE_EASTING"\s*,\s*([-\d.]+)/.exec(t);
-        const sf = /SCALE_FACTOR"\s*,\s*([-\d.]+)/.exec(t);
-        if (cm && fe && Math.abs(+fe[1] - 500000) < 1 && (!sf || Math.abs(+sf[1] - 0.9996) < 1e-6)) {
-          const z = Math.round((+cm[1] + 183) / 6);
-          if (Math.abs((z - 1) * 6 - 180 + 3 - +cm[1]) < 1e-6) return (x, y) => C.utm2ll(x, y, z, false);
-        }
-        throw new Error('Shapefilen koordinaatisto ei ole tuettu (vain ETRS-TM35FIN, UTM tai WGS84).');
-      }
-      if (/^GEOGCS/.test(t.trim())) return (x, y) => [y, x];
-      if (/PROJCS/.test(t)) throw new Error('Shapefilen koordinaatisto ei ole tuettu (vain ETRS-TM35FIN, UTM tai WGS84).');
-    }
-    // ei .prj: päättely
-    if (Math.abs(sampleX) <= 180 && Math.abs(sampleY) <= 90) return (x, y) => [y, x];
-    if (sampleX > 0 && sampleX < 1000000 && sampleY > 6500000 && sampleY < 7900000) return (x, y) => C.utm2ll(x, y, 35, false);
-    throw new Error('Koordinaatistoa ei voitu päätellä (.prj-tiedosto puuttuu).');
+  /* Tuetut:
+     - maantieteelliset: WGS84 (EPSG:4326), ETRS89 (4258), EUREF-FIN – myös WKT2-muoto ja
+       käännetty akselijärjestys (lat, lon)
+     - poikittainen Mercator: ETRS-TM35FIN (3067), UTM-vyöhykkeet (WGS84/ETRS89), ETRS-GKn (3126–3138)
+     - Web Mercator / "WGS 84 / Pseudo-Mercator" (3857)
+     Jos .prj puuttuu tai sitä ei tunnisteta, koordinaatisto päätellään lukujen suuruudesta. */
+  const GA = 6378137.0, GF = 1 / 298.257222101;
+
+  // Yleinen poikittaisen Mercatorin käänteismuunnos (GRS80; ero WGS84:ään millimetrejä)
+  function tmInverse(lon0Deg, k0, fe, fn) {
+    const e2 = GF * (2 - GF), ep2 = e2 / (1 - e2), e4 = e2 * e2, e6 = e4 * e2;
+    const e1 = (1 - Math.sqrt(1 - e2)) / (1 + Math.sqrt(1 - e2));
+    const lam0 = lon0Deg * Math.PI / 180;
+    return (x, y) => {
+      x -= fe; y -= fn;
+      const M = y / k0;
+      const mu = M / (GA * (1 - e2 / 4 - 3 * e4 / 64 - 5 * e6 / 256));
+      const p1 = mu + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * Math.sin(2 * mu) + (21 * e1 * e1 / 16 - 55 * e1 ** 4 / 32) * Math.sin(4 * mu)
+        + (151 * e1 ** 3 / 96) * Math.sin(6 * mu) + (1097 * e1 ** 4 / 512) * Math.sin(8 * mu);
+      const s = Math.sin(p1), c = Math.cos(p1), t = Math.tan(p1);
+      const N = GA / Math.sqrt(1 - e2 * s * s), R = GA * (1 - e2) / Math.pow(1 - e2 * s * s, 1.5);
+      const T = t * t, Cc = ep2 * c * c, D = x / (N * k0);
+      const lat = p1 - (N * t / R) * (D * D / 2 - (5 + 3 * T + 10 * Cc - 4 * Cc * Cc - 9 * ep2) * D ** 4 / 24
+        + (61 + 90 * T + 298 * Cc + 45 * T * T - 252 * ep2 - 3 * Cc * Cc) * D ** 6 / 720);
+      const lon = lam0 + (D - (1 + 2 * T + Cc) * D ** 3 / 6 + (5 - 2 * Cc + 28 * T - 3 * Cc * Cc + 8 * ep2 + 24 * T * T) * D ** 5 / 120) / c;
+      return [lat * 180 / Math.PI, lon * 180 / Math.PI];
+    };
   }
+  const mercInverse = () => (x, y) => [(2 * Math.atan(Math.exp(y / 6378137)) - Math.PI / 2) * 180 / Math.PI, x / 6378137 * 180 / Math.PI];
+  const geoLonLat = () => (x, y) => [y, x];
+  const geoLatLon = () => (x, y) => [x, y];
+
+  function wktParams(t) {
+    const p = {};
+    const re = /PARAMETER\[\s*"([^"]+)"\s*,\s*([-+\d.eE]+)/gi;
+    let m;
+    while ((m = re.exec(t))) {
+      const n = m[1].toLowerCase().replace(/[^a-z]/g, '');
+      const v = Number(m[2]);
+      if (/centralmeridian|longitudeofnaturalorigin|longitudeoforigin/.test(n)) p.lon0 = v;
+      else if (/scalefactor/.test(n)) p.k0 = v;
+      else if (/falseeasting|eastingatfalseorigin/.test(n)) p.fe = v;
+      else if (/falsenorthing|northingatfalseorigin/.test(n)) p.fn = v;
+      else if (/latitudeoforigin|latitudeofnaturalorigin/.test(n)) p.lat0 = v;
+    }
+    return p;
+  }
+
+  const UNSUPPORTED = 'Shapefilen koordinaatisto ei ole tuettu. Tuetut: WGS84, ETRS89, ETRS-TM35FIN, UTM, ETRS-GK ja Web Mercator. ' +
+    'Muunna tiedosto esim. QGIS:ssä WGS84- tai ETRS-TM35FIN-koordinaatistoon.';
+
+  // .prj-teksti -> {conv, label, geo}
+  function crsFromPrj(prjText) {
+    const raw = (prjText || '').replace(/^\uFEFF/, '').trim();
+    if (!raw) return null;
+    const U = raw.toUpperCase();
+    if (/KKJ|\bYKJ\b|_YKJ|KARTASTOKOORDINAATTI|HAYFORD|INTERNATIONAL[ _]1924|EPSG["',\s]*2393/.test(U))
+      throw new Error('KKJ/YKJ-koordinaatisto ei ole tuettu (vanha järjestelmä). Muunna tiedosto ETRS-TM35FIN- tai WGS84-koordinaatistoon.');
+    const projected = /PROJCS\[|PROJCRS\[|PROJECTEDCRS\[/.test(U);
+    if (!projected) {
+      if (/GEOGCS\[|GEOGCRS\[|GEODCRS\[|GEOGRAPHICCRS\[|GEODETICCRS\[/.test(U)) return { conv: geoLonLat(), label: 'WGS84/ETRS89 (maantieteellinen)', geo: true };
+      throw new Error(UNSUPPORTED);
+    }
+    if (/MERCATOR_AUXILIARY_SPHERE|PSEUDO[ _-]?MERCATOR|POPULAR[ _]VISUALISATION|"3857"|900913/.test(U))
+      return { conv: mercInverse(), label: 'Web Mercator (EPSG:3857)' };
+    const p = wktParams(raw);
+    const isTM = /TRANSVERSE[ _]MERCATOR|GAUSS[ _-]?KRUGER/.test(U);
+    if (isTM && p.lon0 !== undefined) {
+      if (p.lat0 && Math.abs(p.lat0) > 1e-9) throw new Error(UNSUPPORTED);
+      const k0 = p.k0 ?? 1, fe = p.fe ?? 0, fn = p.fn ?? 0;
+      const label = /TM35FIN|3067/.test(U) ? 'ETRS-TM35FIN (EPSG:3067)'
+        : Math.abs(k0 - 0.9996) < 1e-7 && Math.abs(fe - 500000) < 1e-3 ? `UTM, keskimeridiaani ${p.lon0}°`
+        : Math.abs(k0 - 1) < 1e-9 ? `ETRS-GK${Math.round(p.lon0)}` : 'poikittainen Mercator';
+      return { conv: tmInverse(p.lon0, k0, fe, fn), label };
+    }
+    if (/TM35FIN|3067/.test(U)) return { conv: tmInverse(27, 0.9996, 500000, 0), label: 'ETRS-TM35FIN (EPSG:3067)' };
+    const m = /UTM[_ ]?ZONE[_ ]?(\d{1,2})\s*([NS])?/.exec(U);
+    if (m) { const z = +m[1], south = m[2] === 'S'; return { conv: tmInverse((z - 1) * 6 - 180 + 3, 0.9996, 500000, south ? 10000000 : 0), label: `UTM ${z}${south ? 'S' : 'N'}` }; }
+    throw new Error(UNSUPPORTED);
+  }
+
+  // Päättely pelkistä koordinaateista (Suomen ja lähialueiden arvot)
+  function crsFromNumbers(x, y) {
+    if (Math.abs(x) <= 180 && Math.abs(y) <= 90) {
+      // lat, lon -järjestys (esim. x = 63.1, y = 21.6)
+      if (x >= 54 && x <= 72 && y >= 4 && y <= 35) return { conv: geoLatLon(), label: 'WGS84 (lat, lon -järjestys, päätelty)', geo: true };
+      return { conv: geoLonLat(), label: 'WGS84 (päätelty)', geo: true };
+    }
+    if (y > 6400000 && y < 7900000) {
+      if (x > 0 && x < 1000000) return { conv: tmInverse(27, 0.9996, 500000, 0), label: 'ETRS-TM35FIN (päätelty)' };
+      const z = Math.floor(x / 1000000); // ETRS-GKn: itäkoordinaatin alussa vyöhykkeen numero
+      if (z >= 19 && z <= 31) return { conv: tmInverse(z, 1, z * 1000000 + 500000, 0), label: `ETRS-GK${z} (päätelty)` };
+    }
+    if (y > 7500000 && y < 12000000 && Math.abs(x) < 20037509) return { conv: mercInverse(), label: 'Web Mercator (päätelty)' };
+    return null;
+  }
+
+  const validLL = ll => Number.isFinite(ll[0]) && Number.isFinite(ll[1]) && Math.abs(ll[0]) <= 85 && Math.abs(ll[1]) <= 180;
+
+  /* Valitsee muunnoksen: ensin .prj, tarkistetaan näytepisteillä; jos tulos on mahdoton,
+     päätellään luvuista. Palauttaa {conv, label}. */
+  function chooseCrs(prjText, samples) {
+    let c = null, err = null;
+    try { c = crsFromPrj(prjText); } catch (e) { err = e; if (/KKJ/.test(e.message)) throw e; }
+    const ok = cc => cc && samples.every(s => validLL(cc.conv(s[0], s[1])));
+    if (c && c.geo && samples.length) {
+      // maantieteellinen mutta lat, lon -järjestyksessä?
+      const s = samples[0];
+      if (s[0] >= 54 && s[0] <= 72 && s[1] >= 4 && s[1] <= 35) c = { conv: geoLatLon(), label: c.label + ', lat/lon-järjestys', geo: true };
+    }
+    if (ok(c)) return c;
+    const g = samples.length ? crsFromNumbers(samples[0][0], samples[0][1]) : null;
+    if (ok(g)) return g;
+    throw err || new Error('Koordinaatistoa ei voitu tunnistaa. Lisää .prj-tiedosto tai muunna tiedosto WGS84- tai ETRS-TM35FIN-koordinaatistoon.');
+  }
+
+  // Taaksepäin yhteensopiva apufunktio
+  function makeToLatLon(prjText, sampleX, sampleY) { return chooseCrs(prjText, [[sampleX, sampleY]]).conv; }
 
   // ---------- Lukeminen ----------
   function ringSignedArea(r) { // >0 = vastapäivään (shapefilessä reikä), <0 = myötäpäivään (ulkoreuna)
@@ -128,65 +220,118 @@
     return '';
   }
 
-  /* files: FileList / taulukko (ZIP tai .shp/.dbf/.prj/.cpg).
-     Palauttaa [{name, coords:[[lat,lon],...], holes:[[[lat,lon],...],...]}] */
-  async function readShapefile(files) {
-    const sets = {}; // perusnimi -> {shp, dbf, prj, cpg}
-    const put = (fname, data) => {
-      const m = /^(.*)\.(shp|dbf|prj|cpg)$/i.exec(fname.split('/').pop());
-      if (!m) return;
-      const base = m[1].toLowerCase();
-      (sets[base] = sets[base] || {})[m[2].toLowerCase()] = data;
-    };
-    for (const f of files) {
-      if (/\.zip$/i.test(f.name)) {
-        if (!root.JSZip) throw new Error('ZIP-kirjasto puuttuu');
-        const z = await root.JSZip.loadAsync(await f.arrayBuffer());
-        for (const name of Object.keys(z.files)) {
-          if (z.files[name].dir || /__MACOSX/.test(name)) continue;
-          if (/\.(prj|cpg)$/i.test(name)) put(name, await z.files[name].async('string'));
-          else if (/\.(shp|dbf)$/i.test(name)) put(name, await z.files[name].async('arraybuffer'));
-        }
-      } else if (/\.(prj|cpg)$/i.test(f.name)) put(f.name, await f.text());
-      else if (/\.(shp|dbf)$/i.test(f.name)) put(f.name, await f.arrayBuffer());
+  /* ---------- Tiedostojen keruu ----------
+     sets: perusnimi (pienillä) -> {label, shp, shx, dbf, prj, cpg}
+     Hyväksyy erilliset tiedostot ja ZIP-paketit (myös alikansiot ja ZIP ZIPin sisällä). */
+  const PARTS = ['shp', 'shx', 'dbf', 'prj', 'cpg'];
+  const partRe = /^(.*)\.(shp|shx|dbf|prj|cpg)$/i;
+  function splitName(path) {
+    const fname = String(path).split(/[\\/]/).pop();
+    const m = partRe.exec(fname);
+    return m ? { base: m[1].toLowerCase(), label: m[1], ext: m[2].toLowerCase() } : null;
+  }
+  function isPartName(path) { return !!splitName(path); }
+  function putPart(sets, path, data) {
+    const s = splitName(path); if (!s) return false;
+    const e = sets[s.base] = sets[s.base] || { label: s.label };
+    if (e[s.ext] === undefined) e[s.ext] = data; // ensimmäinen löydetty voittaa
+    return true;
+  }
+  const readPart = async (ext, getText, getBuf) => (ext === 'prj' || ext === 'cpg') ? getText() : getBuf();
+
+  async function addZip(sets, buf, depth) {
+    if (!root.JSZip) throw new Error('ZIP-kirjasto puuttuu');
+    const z = await root.JSZip.loadAsync(buf);
+    for (const name of Object.keys(z.files)) {
+      const zf = z.files[name];
+      if (zf.dir || /(^|\/)__MACOSX\//.test(name) || /(^|\/)\._/.test(name)) continue;
+      if (/\.zip$/i.test(name) && depth < 2) { await addZip(sets, await zf.async('arraybuffer'), depth + 1); continue; }
+      const s = splitName(name); if (!s) continue;
+      putPart(sets, name, await readPart(s.ext, () => zf.async('string'), () => zf.async('arraybuffer')));
     }
-    const out = [];
-    const bases = Object.keys(sets).filter(b => sets[b].shp);
-    if (!bases.length) throw new Error('Valinnassa ei ollut .shp-tiedostoa. Valitse ZIP tai .shp + .dbf + .prj -tiedostot yhdessä.');
+  }
+
+  async function collectFiles(files, sets) {
+    sets = sets || {};
+    for (const f of files) {
+      if (/\.zip$/i.test(f.name)) { await addZip(sets, await f.arrayBuffer(), 0); continue; }
+      const s = splitName(f.name); if (!s) continue;
+      putPart(sets, f.name, await readPart(s.ext, () => f.text(), () => f.arrayBuffer()));
+    }
+    return sets;
+  }
+
+  /* Mitä puuttuu: ilman .shp-tiedostoa ei voi tuoda; .dbf (nimet) ja .prj (koordinaatisto) ovat
+     suositeltavia. Palauttaa [{base, label, missing:[...], required:bool}] */
+  function missingParts(sets) {
+    return Object.keys(sets).map(b => {
+      const s = sets[b];
+      const missing = ['shp', 'dbf', 'prj'].filter(x => s[x] === undefined);
+      return { base: b, label: s.label, missing, required: s.shp === undefined };
+    }).filter(m => m.missing.length);
+  }
+
+  // ---------- Jäsentäminen ----------
+  function inRing(lat, lon, ring) {
+    let ins = false;
+    for (let a = 0, b = ring.length - 1; a < ring.length; b = a++) {
+      const [ya, xa] = ring[a], [yb, xb] = ring[b];
+      if (((ya > lat) !== (yb > lat)) && (lon < (xb - xa) * (lat - ya) / (yb - ya) + xa)) ins = !ins;
+    }
+    return ins;
+  }
+  function llArea(ring) { // suhteellinen pinta-ala (vertailuun)
+    const c = Math.cos(ring[0][0] * Math.PI / 180);
+    let s = 0;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) s += (ring[j][1] * c + ring[i][1] * c) * (ring[j][0] - ring[i][0]);
+    return Math.abs(s / 2);
+  }
+
+  /* Palauttaa { fields:[{name, coords, holes}], info:[{label, crs, count}] } */
+  function parseSets(sets) {
+    const fields = [], info = [];
+    const bases = Object.keys(sets).filter(b => sets[b].shp !== undefined);
+    if (!bases.length) throw new Error('Valinnassa ei ollut .shp-tiedostoa. Valitse .shp-tiedosto, sen kansio tai ZIP-paketti.');
     for (const b of bases) {
       const s = sets[b];
       const recs = parseShp(s.shp);
       const rows = s.dbf ? parseDbf(s.dbf, s.cpg) : [];
-      let first = null;
-      for (const r of recs) if (r && r[0] && r[0][0]) { first = r[0][0]; break; }
-      if (!first) continue;
-      const toLL = makeToLatLon(s.prj, first[0], first[1]);
+      // näytepisteitä useasta tietueesta koordinaatiston tarkistukseen
+      const samples = [];
+      for (const r of recs) { if (r && r[0] && r[0][0]) samples.push(r[0][0]); if (samples.length >= 5) break; }
+      if (!samples.length) continue;
+      const crs = chooseCrs(s.prj, samples);
+      const toLL = crs.conv;
+      let count = 0;
+      const multi = recs.filter(Boolean).length > 1;
       recs.forEach((rings, i) => {
         if (!rings) return;
-        // Ulkoreunat (myötäpäivään) ja reiät (vastapäivään) -> reiät saarekkeiksi
-        const valid = rings.filter(r => r.length >= 4);
-        let outers = valid.filter(r => ringSignedArea(r) < 0);
-        let inners = valid.filter(r => ringSignedArea(r) > 0);
-        if (!outers.length) { outers = valid.slice(0, 1); inners = valid.slice(1); }
-        const nm = pickName(rows[i]) || ('Tuotu ' + (i + 1));
-        const open = r => { const q = r.slice(); const a = q[0], z = q[q.length - 1]; if (a[0] === z[0] && a[1] === z[1]) q.pop(); return q; };
-        const toCoords = r => open(r).map(p => toLL(p[0], p[1])).map(c => [+c[0].toFixed(7), +c[1].toFixed(7)]);
-        const inPoly = (x, y, r) => {
-          let ins = false;
-          for (let a = 0, b = r.length - 1; a < r.length; b = a++) {
-            if (((r[a][1] > y) !== (r[b][1] > y)) && (x < (r[b][0] - r[a][0]) * (y - r[a][1]) / (r[b][1] - r[a][1]) + r[a][0])) ins = !ins;
-          }
-          return ins;
-        };
-        outers.forEach((r, pi) => {
-          if (open(r).length < 3) return;
-          const holes = inners.filter(h => inPoly(h[0][0], h[0][1], r)).filter(h => open(h).length >= 3).map(toCoords);
-          out.push({ name: nm + (outers.length > 1 ? ` (${pi + 1})` : ''), coords: toCoords(r), holes });
+        const open = r => { const q = r.slice(); const a = q[0], z = q[q.length - 1]; if (q.length > 1 && a[0] === z[0] && a[1] === z[1]) q.pop(); return q; };
+        const conv = rings.map(open).filter(r => r.length >= 3)
+          .map(r => r.map(p => toLL(p[0], p[1])).map(c => [+c[0].toFixed(7), +c[1].toFixed(7)]));
+        if (!conv.length) return;
+        /* Ulkoreuna vai reikä: päätellään sisäkkäisyydestä (ei kiertosuunnasta), jolloin
+           toimii myös tiedostoilla, joissa kiertosuunta tai akselijärjestys poikkeaa. */
+        const order = conv.map((r, k) => k).sort((a, c) => llArea(conv[c]) - llArea(conv[a]));
+        const polys = []; // {outer, holes:[]}
+        order.forEach(k => {
+          const r = conv[k], p = r[0];
+          const host = polys.find(pg => inRing(p[0], p[1], pg.outer) && !pg.holes.some(h => inRing(p[0], p[1], h)));
+          if (host) host.holes.push(r); else polys.push({ outer: r, holes: [] });
+        });
+        const nm = pickName(rows[i]) || (multi ? `${s.label} ${i + 1}` : s.label);
+        polys.forEach((pg, pi) => {
+          fields.push({ name: nm + (polys.length > 1 ? ` (${pi + 1})` : ''), coords: pg.outer, holes: pg.holes });
+          count++;
         });
       });
+      info.push({ label: s.label, crs: crs.label, count, hasDbf: s.dbf !== undefined, hasPrj: s.prj !== undefined });
     }
-    return out;
+    return { fields, info };
   }
+
+  // Yhteensopiva vanha rajapinta
+  async function readShapefile(files) { return parseSets(await collectFiles(files)).fields; }
 
   // ---------- Kirjoittaminen ----------
   function encodeLatin(s, len) { // DBF-kenttä UTF-8:na, katkaistaan tavurajalla
@@ -270,5 +415,6 @@
     return z.generateAsync({ type: 'blob', compression: 'DEFLATE' });
   }
 
-  root.PeltoShp = { readShapefile, writeShapefile, parseShp, parseDbf, makeToLatLon };
+  root.PeltoShp = { readShapefile, writeShapefile, parseShp, parseDbf, makeToLatLon, chooseCrs,
+    collectFiles, missingParts, parseSets, putPart, splitName, isPartName, PARTS };
 })(typeof self !== 'undefined' ? self : this);

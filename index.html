@@ -185,10 +185,27 @@
     <div class="prow">
       <button class="btn" type="button" id="btnExport">⬇ Vie Shapefile</button>
       <label class="btn" style="flex:0 0 auto;flex-direction:row;color:var(--fg);font-size:inherit;font-weight:normal;justify-content:center;align-items:center">⬆ Tuo Shapefile
-        <input type="file" id="fileImport" accept=".zip,.shp,.dbf,.prj,.cpg,application/zip" multiple hidden></label>
+        <input type="file" id="fileImport" multiple hidden></label>
     </div>
-    <p class="hint">Vienti tallentaa pellot Shapefile-muodossa ZIP-pakettina (pellot_shp.zip: .shp, .shx, .dbf, .prj) ETRS-TM35FIN-koordinaatistossa, jonka avaavat esim. QGIS ja maatilaohjelmat. Tuontiin kelpaa ZIP-paketti tai yhdessä valitut .shp + .dbf + .prj -tiedostot (esim. Ruokaviraston peruslohkot). Tuetut koordinaatistot: ETRS-TM35FIN, UTM ja WGS84. Pellon nimeksi otetaan sarake NIMI, NAME tai peruslohkotunnus. Lohkojen reiät tuodaan saarekkeina ja viedään reikinä.</p>
+    <p class="hint">Vienti tallentaa pellot Shapefile-muodossa ZIP-pakettina (pellot_shp.zip: .shp, .shx, .dbf, .prj) ETRS-TM35FIN-koordinaatistossa, jonka avaavat esim. QGIS ja maatilaohjelmat.</p>
+    <p class="hint"><b>Tuonti:</b> valitse ZIP-paketti tai pelkkä .shp-tiedosto (tai useampi osa kerralla). Jos samannimisiä .dbf- tai .prj-tiedostoja puuttuu, ohjelma pyytää valitsemaan kansion ja hakee ne sieltä. ZIP-paketin sisällä tiedostot voivat olla alikansioissa. Tuetut koordinaatistot: WGS84, ETRS89, ETRS-TM35FIN, UTM, ETRS-GK ja Web Mercator; ilman .prj-tiedostoa koordinaatisto päätellään. Pellon nimeksi otetaan sarake NIMI, NAME tai peruslohkotunnus, muuten tiedoston nimi. Lohkojen reiät tuodaan saarekkeina.</p>
     <p class="hint"><b>Saarekkeet</b> (🏝 Lisää saareke) ovat pellon sisäisiä alueita, esim. kivikko, lato tai märkä painanne. Ne eivät ole mukana indeksin keskiarvossa, väriskaalan laskennassa eikä pinta-alassa. Saareketta napauttamalla sitä voi muokata tai sen voi poistaa.</p>
+  </div>
+</dialog>
+
+<dialog id="dlgFolder">
+  <div class="dhead"><h2>Puuttuvat tiedostot</h2><button class="btn" type="button" id="btnFolderCancel" aria-label="Peruuta">✕</button></div>
+  <div class="dbody">
+    <ul id="folderList" style="margin:0 0 8px;padding-left:20px"></ul>
+    <p class="hint">Shapefile koostuu useasta samannimisestä tiedostosta. Selain ei anna verkkosovelluksen lukea saman kansion muita tiedostoja ilman lupaa, joten valitse kansio, jossa tiedosto on – ohjelma hakee sieltä vain samannimiset tiedostot.</p>
+    <p class="hint" id="folderNoDir" style="display:none">Tämä selain ei tue kansion valintaa (yleistä puhelimissa). Valitse tuonnissa kaikki osat kerralla (.shp, .dbf, .prj) tai käytä ZIP-pakettia.</p>
+    <div class="prow">
+      <button class="btn primary" type="button" id="btnFolderPick">📁 Valitse kansio</button>
+      <button class="btn" type="button" id="btnFolderSkip">Tuo ilman puuttuvia</button>
+    </div>
+    <p class="hint">Ilman .dbf-tiedostoa pellot nimetään tiedoston mukaan. Ilman .prj-tiedostoa koordinaatisto päätellään luvuista (WGS84, ETRS-TM35FIN, ETRS-GK tai Web Mercator).</p>
+    <div id="folderMsg" class="hint" aria-live="polite"></div>
+    <input type="file" id="dirImport" webkitdirectory multiple hidden>
   </div>
 </dialog>
 

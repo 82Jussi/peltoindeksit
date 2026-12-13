@@ -26,8 +26,12 @@ KOKEILU KONEELLA
 PELTOJEN TUONTI JA VIENTI (Pellot-ikkuna)
   Vie Shapefile  -> pellot_shp.zip (.shp/.shx/.dbf/.prj/.cpg), ETRS-TM35FIN (EPSG:3067),
                     sarakkeet NIMI ja PINTA_ALA (ha).
-  Tuo Shapefile  -> ZIP-paketti tai .shp + .dbf + .prj valittuna yhdessä.
-                    Koordinaatistot: ETRS-TM35FIN, UTM, WGS84. Lohkojen reiät tuodaan saarekkeina.
+  Tuo Shapefile  -> ZIP-paketti (myös alikansiot ja ZIP ZIPin sisällä) tai pelkkä .shp-tiedosto.
+                    Jos samannimisiä .dbf/.prj-tiedostoja puuttuu, ohjelma pyytää valitsemaan
+                    kansion ja hakee ne sieltä (tietokoneella Chrome/Edge/Firefox).
+                    Koordinaatistot: WGS84, ETRS89, ETRS-TM35FIN, UTM, ETRS-GK, Web Mercator.
+                    Ilman .prj-tiedostoa koordinaatisto päätellään. KKJ/YKJ ei ole tuettu.
+                    Lohkojen reiät tuodaan saarekkeina.
 
 SAAREKKEET
   Pellon ponnahdusikkuna tai Pellot-lista > Lisää saareke. Piirrä alue pellon sisälle.
