@@ -68,6 +68,14 @@
     return inside;
   }
 
+  function segX(ax, ay, bx, by, cx, cy, dx, dy) {
+    const d = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx);
+    if (d === 0) return false;
+    const t = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / d;
+    const u = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / d;
+    return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+  }
+
   function ringAreaM2(xs, ys) {
     let s = 0;
     for (let i = 0, j = xs.length - 1; i < xs.length; j = i++) s += (xs[j] + xs[i]) * (ys[j] - ys[i]);
@@ -76,7 +84,16 @@
 
   /* Pellon analyysiruudukko: 10 m ruudut pellon oman UTM-vyöhykkeen
      Sentinel-2-ruudukossa (ruutujen reunat 10 m kerrannaisissa). */
-  function buildGrid(coords /* [[lat,lng],...] */) {
+  function inAnyHole(x, y, hx, hy) {
+    for (let h = 0; h < hx.length; h++) if (pointInRing(x, y, hx[h], hy[h])) return true;
+    return false;
+  }
+
+  /* holes: saarekkeet [[[lat,lng],...], ...]. Saarekkeet EIVÄT muuta ruutujoukkoa
+     (vain pellon ulkoraja ratkaisee, mitkä ruudut haetaan), joten välimuistissa olevat
+     kaistat pysyvät käyttökelpoisina saarekkeita muokattaessa. Saarekkeessa olevat ruudut
+     merkitään inner = 0, jolloin ne eivät ole mukana keskiarvossa eikä muissa tilastoissa. */
+  function buildGrid(coords /* [[lat,lng],...] */, holes) {
     let lonC = 0, latC = 0;
     coords.forEach(c => { latC += c[0]; lonC += c[1]; });
     latC /= coords.length; lonC /= coords.length;
@@ -84,28 +101,60 @@
     const epsg = (south ? 32700 : 32600) + zone;
     const xs = [], ys = [];
     coords.forEach(c => { const p = ll2utm(c[0], c[1], zone, south); xs.push(p[0]); ys.push(p[1]); });
+    const hx = [], hy = [];
+    (holes || []).forEach(hr => {
+      if (!hr || hr.length < 3) return;
+      const ax = [], ay = [];
+      hr.forEach(c => { const p = ll2utm(c[0], c[1], zone, south); ax.push(p[0]); ay.push(p[1]); });
+      hx.push(ax); hy.push(ay);
+    });
     const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
     const R = 10;
     const x0 = Math.floor(minX / R) * R, y1 = Math.ceil(maxY / R) * R;
     const w = Math.max(1, Math.ceil((maxX - x0) / R)), h = Math.max(1, Math.ceil((y1 - minY) / R));
-    const idx = [], cx = [], cy = [];
+    /* Mukaan otetaan KAIKKI ruudut, jotka koskettavat peltoa (myös reunaruudut, joiden
+       keskipiste on pellon ulkopuolella) -> ei aukkoja reunoille. inner = keskipiste pellolla;
+       tilastot (keskiarvo ym.) lasketaan vain näistä, jotta tien/metsän sekapikselit eivät vääristä. */
+    const idx = [], cx = [], cy = [], inner = [];
+    const nv = xs.length;
+    const cellTouches = (cx0, cy0) => {
+      // 1) jokin pellon kärkipiste ruudun sisällä
+      for (let v = 0; v < nv; v++) if (xs[v] >= cx0 && xs[v] <= cx0 + R && ys[v] >= cy0 && ys[v] <= cy0 + R) return true;
+      // 2) jokin ruudun näytepiste pellon sisällä
+      for (let a = 0; a <= 4; a++) for (let b = 0; b <= 4; b++)
+        if (pointInRing(cx0 + R * a / 4, cy0 + R * b / 4, xs, ys)) return true;
+      // 3) pellon reuna leikkaa ruudun reunan
+      const sx = [cx0, cx0 + R, cx0 + R, cx0], sy = [cy0, cy0, cy0 + R, cy0 + R];
+      for (let v = 0, u = nv - 1; v < nv; u = v++)
+        for (let e = 0; e < 4; e++)
+          if (segX(xs[u], ys[u], xs[v], ys[v], sx[e], sy[e], sx[(e + 1) % 4], sy[(e + 1) % 4])) return true;
+      return false;
+    };
     for (let j = 0; j < h; j++) {
       for (let i = 0; i < w; i++) {
         const x = x0 + i * R + R / 2, y = y1 - j * R - R / 2;
-        if (pointInRing(x, y, xs, ys)) { idx.push(j * w + i); cx.push(x); cy.push(y); }
+        const inC = pointInRing(x, y, xs, ys);
+        if (inC || cellTouches(x - R / 2, y - R / 2)) {
+          idx.push(j * w + i); cx.push(x); cy.push(y);
+          inner.push(inC && !inAnyHole(x, y, hx, hy) ? 1 : 0);
+        }
       }
     }
-    // Hyvin kapea/pieni pelto: otetaan ainakin keskipisteen ruutu
+    // Hyvin kapea/pieni pelto: jos yhdenkään ruudun keskipiste ei osu, lasketaan kaikki saarekkeiden ulkopuoliset
+    if (!inner.some(v => v)) for (let k = 0; k < inner.length; k++) inner[k] = inAnyHole(cx[k], cy[k], hx, hy) ? 0 : 1;
     if (!idx.length) {
       const x = (minX + maxX) / 2, y = (minY + maxY) / 2;
       const i = Math.min(w - 1, Math.floor((x - x0) / R)), j = Math.min(h - 1, Math.floor((y1 - y) / R));
-      idx.push(j * w + i); cx.push(x0 + i * R + R / 2); cy.push(y1 - j * R - R / 2);
+      idx.push(j * w + i); cx.push(x0 + i * R + R / 2); cy.push(y1 - j * R - R / 2); inner.push(1);
     }
     return {
       zone, south, epsg, res: R, x0, y1, w, h,
-      polyX: xs, polyY: ys,
-      cellIndex: Int32Array.from(idx), cx: Float64Array.from(cx), cy: Float64Array.from(cy),
-      n: idx.length, areaHa: ringAreaM2(xs, ys) / 10000,
+      polyX: xs, polyY: ys, holeX: hx, holeY: hy,
+      cellIndex: Int32Array.from(idx), cx: Float64Array.from(cx), cy: Float64Array.from(cy), inner: Uint8Array.from(inner),
+      nInner: inner.reduce((a, b) => a + b, 0),
+      n: idx.length,
+      areaHa: Math.max(0, ringAreaM2(xs, ys) - hx.reduce((s, a, h) => s + ringAreaM2(a, hy[h]), 0)) / 10000,
+      holeAreaHa: hx.reduce((s, a, h) => s + ringAreaM2(a, hy[h]), 0) / 10000,
       _coordCache: {}
     };
   }
@@ -215,9 +264,9 @@
     return out;
   }
 
-  function stats(arr) {
+  function stats(arr, only) {
     const v = [];
-    for (let k = 0; k < arr.length; k++) if (!Number.isNaN(arr[k])) v.push(arr[k]);
+    for (let k = 0; k < arr.length; k++) if (!Number.isNaN(arr[k]) && (!only || only[k])) v.push(arr[k]);
     if (!v.length) return null;
     v.sort((a, b) => a - b);
     const q = p => v[Math.min(v.length - 1, Math.max(0, Math.round(p * (v.length - 1))))];
@@ -272,6 +321,7 @@
         const lon = Wl + (i + 0.5) / cw * (E - Wl);
         const p = ll2utm(lat, lon, grid.zone, grid.south);
         if (!pointInRing(p[0], p[1], grid.polyX, grid.polyY)) continue;
+        if (grid.holeX && grid.holeX.length && inAnyHole(p[0], p[1], grid.holeX, grid.holeY)) continue; // saareke: läpinäkyvä
         let gi = Math.floor((p[0] - grid.x0) / grid.res), gj = Math.floor((grid.y1 - p[1]) / grid.res);
         gi = Math.min(grid.w - 1, Math.max(0, gi)); gj = Math.min(grid.h - 1, Math.max(0, gj));
         const c = gj * grid.w + gi, o = (j * cw + i) * 4;
@@ -293,6 +343,7 @@
   // Arvo yksittäisessä pisteessä
   function valueAt(grid, values, lat, lon) {
     const p = ll2utm(lat, lon, grid.zone, grid.south);
+    if (grid.holeX && grid.holeX.length && inAnyHole(p[0], p[1], grid.holeX, grid.holeY)) return NaN;
     const gi = Math.floor((p[0] - grid.x0) / grid.res), gj = Math.floor((grid.y1 - p[1]) / grid.res);
     if (gi < 0 || gj < 0 || gi >= grid.w || gj >= grid.h) return NaN;
     const c = gj * grid.w + gi;
@@ -302,7 +353,7 @@
     return NaN;
   }
 
-  const api = { zoneForLon, ll2utm, utm2ll, epsgInfo, pointInRing, ringAreaM2, buildGrid, gridCoordsIn,
+  const api = { zoneForLon, ll2utm, utm2ll, epsgInfo, pointInRing, inAnyHole, ringAreaM2, buildGrid, gridCoordsIn,
     imageEpsg, sampleImage, cloudStats, SCL_BAD, INDICES, computeIndex, stats, CMAPS, colorAt, cssGradient,
     renderField, valueAt };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PeltoCore = api;

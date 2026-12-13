@@ -45,7 +45,11 @@
   #panel.collapsed .pbody { display:none; }
   .prow { display:flex; gap:8px; flex-wrap:wrap; align-items:end; margin-bottom:8px; }
   .prow label { display:flex; flex-direction:column; font-size:13px; font-weight:600; color:var(--fg); gap:2px; flex:1 1 140px; min-width:0; }
-  .prow select, .prow input[type=date], .prow input[type=number] { width:100%; padding:6px; font-size:16px; font-weight:normal; border-radius:6px; border:1px solid #ccc; background:var(--bg); color:var(--fg); min-height:38px; }
+  .prow select, .prow input[type=text], .prow input[type=number] { width:100%; padding:6px; font-size:16px; font-weight:normal; border-radius:6px; border:1px solid #ccc; background:var(--bg); color:var(--fg); min-height:38px; }
+  .dwrap { display:flex; gap:6px; position:relative; }
+  .dwrap input[type=text] { flex:1; min-width:0; }
+  .btn.cal { min-height:38px; padding:4px 10px; box-shadow:none; }
+  .hiddencal { position:absolute; right:0; bottom:0; width:1px; height:1px; opacity:0; border:0; padding:0; pointer-events:none; }
   .chk { flex-direction:row !important; align-items:center; gap:6px !important; font-size:14px !important; accent-color:var(--g); color:var(--fg) !important; flex:0 0 auto !important; min-height:38px; }
   #status { font-size:13px; color:var(--mut); min-height:18px; }
   #progress { height:4px; background:var(--line); border-radius:2px; overflow:hidden; margin-top:4px; display:none; }
@@ -135,11 +139,17 @@
   <div class="dhead"><h2>Asetukset</h2><button class="btn" type="button" data-close>✕</button></div>
   <div class="dbody">
     <div class="prow">
-      <label>Alkupäivä<input type="date" id="setStart"></label>
-      <label>Loppupäivä<input type="date" id="setEnd"></label>
+      <label>Alkupäivä (pp.kk.vvvv)
+        <span class="dwrap"><input type="text" id="setStart" inputmode="decimal" placeholder="pp.kk.vvvv" autocomplete="off">
+        <button class="btn cal" type="button" data-pick="setStart" aria-label="Valitse alkupäivä kalenterista">📅</button>
+        <input type="date" id="setStartCal" class="hiddencal" tabindex="-1" aria-hidden="true"></span></label>
+      <label>Loppupäivä (pp.kk.vvvv)
+        <span class="dwrap"><input type="text" id="setEnd" inputmode="decimal" placeholder="pp.kk.vvvv" autocomplete="off">
+        <button class="btn cal" type="button" data-pick="setEnd" aria-label="Valitse loppupäivä kalenterista">📅</button>
+        <input type="date" id="setEndCal" class="hiddencal" tabindex="-1" aria-hidden="true"></span></label>
     </div>
     <div class="prow"><label class="chk"><input type="checkbox" id="setEndToday"> Loppupäivä on aina tämä päivä (aikaväli liukuu)</label></div>
-    <p class="hint">Aikaväli, jolta kuvat haetaan. Pidempi väli = enemmän päiviä mutta hitaampi haku (pilvisyys lasketaan jokaiselle päivälle).</p>
+    <p class="hint">Aikaväli, jolta kuvat haetaan (oletus 12 kk). Ensimmäinen haku laskee pilvisyyden jokaiselle päivälle; tulokset jäävät laitteen muistiin, joten myöhemmin haetaan vain uudet päivät.</p>
     <div class="prow">
       <label>Pellon pilvisyysraja %<input type="number" id="setFieldCloud" min="0" max="100" step="1"></label>
       <label>Koko kuvan pilvisyysraja %<input type="number" id="setSceneCloud" min="0" max="100" step="1"></label>
@@ -173,17 +183,20 @@
   <div class="dbody">
     <ul class="flist" id="fieldList"></ul>
     <div class="prow">
-      <button class="btn" type="button" id="btnExport">⬇ Vie GeoJSON</button>
-      <label class="btn" style="flex:0 0 auto;flex-direction:row;color:var(--fg);font-size:inherit;justify-content:center;align-items:center">⬆ Tuo GeoJSON
-        <input type="file" id="fileImport" accept=".geojson,.json,application/geo+json,application/json" hidden></label>
+      <button class="btn" type="button" id="btnExport">⬇ Vie Shapefile</button>
+      <label class="btn" style="flex:0 0 auto;flex-direction:row;color:var(--fg);font-size:inherit;font-weight:normal;justify-content:center;align-items:center">⬆ Tuo Shapefile
+        <input type="file" id="fileImport" accept=".zip,.shp,.dbf,.prj,.cpg,application/zip" multiple hidden></label>
     </div>
-    <p class="hint">Vienti/tuonti siirtää pellot esim. tietokoneelta puhelimeen. Tuonti hyväksyy WGS84-koordinaatit sekä ETRS-TM35FIN (EPSG:3067) -koordinaatit, esim. peruslohkoaineiston.</p>
+    <p class="hint">Vienti tallentaa pellot Shapefile-muodossa ZIP-pakettina (pellot_shp.zip: .shp, .shx, .dbf, .prj) ETRS-TM35FIN-koordinaatistossa, jonka avaavat esim. QGIS ja maatilaohjelmat. Tuontiin kelpaa ZIP-paketti tai yhdessä valitut .shp + .dbf + .prj -tiedostot (esim. Ruokaviraston peruslohkot). Tuetut koordinaatistot: ETRS-TM35FIN, UTM ja WGS84. Pellon nimeksi otetaan sarake NIMI, NAME tai peruslohkotunnus. Lohkojen reiät tuodaan saarekkeina ja viedään reikinä.</p>
+    <p class="hint"><b>Saarekkeet</b> (🏝 Lisää saareke) ovat pellon sisäisiä alueita, esim. kivikko, lato tai märkä painanne. Ne eivät ole mukana indeksin keskiarvossa, väriskaalan laskennassa eikä pinta-alassa. Saareketta napauttamalla sitä voi muokata tai sen voi poistaa.</p>
   </div>
 </dialog>
 
 <script src="lib/leaflet.js"></script>
 <script src="lib/geotiff.js"></script>
+<script src="lib/jszip.min.js"></script>
 <script src="core.js"></script>
+<script src="shp.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

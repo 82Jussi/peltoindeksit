@@ -13,29 +13,54 @@
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtDate = d => { const [y, m, dd] = d.split('-'); return `${+dd}.${+m}.${y}`; };
   const isoDay = dt => dt.toISOString().slice(0, 10);
+  // Suomalainen päivämäärä pp.kk.vvvv <-> ISO vvvv-kk-pp
+  const parseFi = s => {
+    const m = /^\s*(\d{1,2})\.(\d{1,2})\.(\d{4})\s*$/.exec(s || '');
+    if (!m) return null;
+    const d = +m[1], mo = +m[2], y = +m[3];
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+    return dt.toISOString().slice(0, 10);
+  };
   const fmt = (v, d = 2) => (v === null || v === undefined || Number.isNaN(v)) ? '–' : v.toFixed(d);
   const fmtSigned = (v, d = 2) => (Number.isNaN(v) || v === null || v === undefined) ? '–' : (v > 0 ? '+' : '') + v.toFixed(d);
 
   // ---------- Tallennus ----------
   const store = {
     get(k, def) { try { const v = localStorage.getItem('pelto.' + k); return v ? JSON.parse(v) : def; } catch (e) { return def; } },
-    set(k, v) { try { localStorage.setItem('pelto.' + k, JSON.stringify(v)); } catch (e) { console.warn('Tallennus epäonnistui', e); } }
+    set(k, v) {
+      try { localStorage.setItem('pelto.' + k, JSON.stringify(v)); return true; }
+      catch (e) { console.warn('Tallennus epäonnistui', e); return false; }
+    }
   };
   const today = new Date();
-  const defStart = new Date(today.getTime() - 120 * 864e5);
+  // Oletusväli: 12 kuukautta taaksepäin tästä päivästä
+  const minusMonths = (d, m) => { const x = new Date(d); x.setMonth(x.getMonth() - m); return x; };
+  const defStart = minusMonths(today, 12);
   const S = Object.assign({
     start: isoDay(defStart), end: isoDay(today), fieldCloud: 10, sceneCloud: 90, mask: true, opacity: 0.9,
     collection: 'sentinel-2-l2a', endToday: true, index: 'NDVI', scale: 'fixed', basemap: 'Ilmakuva'
   }, store.get('settings', {}));
   const saveSettings = () => store.set('settings', S);
+  // Kertaluonteinen siirtymä uuteen oletukseen: aikaväli 12 kuukautta
+  if (!S.v4) { S.start = isoDay(minusMonths(new Date(S.end), 12)); S.v3 = S.v4 = true; saveSettings(); }
 
-  let fields = store.get('fields', []); // {id, name, coords:[[lat,lng],...]}
-  const saveFields = () => store.set('fields', fields.map(f => ({ id: f.id, name: f.name, coords: f.coords })));
+  let fields = store.get('fields', []); // {id, name, coords:[[lat,lng],...], holes:[[[lat,lng],...],...]}
+  fields.forEach(f => { if (!Array.isArray(f.holes)) f.holes = []; });
+  const saveFields = () => store.set('fields', fields.map(f => ({ id: f.id, name: f.name, coords: f.coords, holes: f.holes || [] })));
+  /* Pilvisyysvälimuisti: yksi merkintä = pelto × kuvauspäivä (~60 tavua).
+     Raja 25 000 merkintää (~1,5 Mt) riittää esim. 40 pellolle koko vuoden ajalta.
+     Jos selaimen tallennustila loppuu, vanhimmat merkinnät poistetaan ja yritetään uudelleen. */
+  const CLOUD_MAX = 25000;
   let cloudCache = store.get('cloud', {});
   const saveCloud = () => {
-    const keys = Object.keys(cloudCache);
-    if (keys.length > 6000) keys.slice(0, keys.length - 5000).forEach(k => delete cloudCache[k]);
-    store.set('cloud', cloudCache);
+    let keys = Object.keys(cloudCache);
+    if (keys.length > CLOUD_MAX) keys.slice(0, keys.length - CLOUD_MAX).forEach(k => delete cloudCache[k]);
+    for (let tries = 0; tries < 4; tries++) {
+      if (store.set('cloud', cloudCache)) return;
+      keys = Object.keys(cloudCache);
+      keys.slice(0, Math.ceil(keys.length / 3)).forEach(k => delete cloudCache[k]);
+    }
   };
 
   function hashCoords(coords) {
@@ -56,8 +81,9 @@
   fields.forEach(prepField);
 
   function prepField(f) {
-    f.grid = C.buildGrid(f.coords);
-    f.hash = hashCoords(f.coords);
+    if (!Array.isArray(f.holes)) f.holes = [];
+    f.grid = C.buildGrid(f.coords, f.holes);
+    f.hash = hashCoords(f.coords); // vain ulkoraja: saarekkeiden muokkaus ei vaadi uutta pilvisyyshakua
     return f;
   }
 
@@ -80,11 +106,24 @@
   new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 
   function fieldStyle() { return { color: '#ffffff', weight: 2, opacity: 0.95, fillOpacity: 0.04, fillColor: '#fff' }; }
+  function holeStyle() { return { color: '#ffb74d', weight: 2, opacity: 1, dashArray: '5 5', fillColor: '#000', fillOpacity: 0.12 }; }
+  const fieldLatLngs = f => [f.coords].concat(f.holes || []);
   function addFieldLayer(f) {
-    f.layer = L.polygon(f.coords, fieldStyle()).addTo(fieldGroup);
+    f.layer = L.polygon(fieldLatLngs(f), fieldStyle()).addTo(fieldGroup);
     f.layer.bindTooltip(esc(f.name), { permanent: true, direction: 'center', className: 'flabel' });
     f.layer.on('click', e => { if (draw) return; openFieldPopup(f, e.latlng); });
+    drawHoleLayers(f);
   }
+  // Saarekkeet omina kerroksinaan (katkoviiva), jotta niitä voi napauttaa, muokata ja poistaa
+  function drawHoleLayers(f) {
+    (f.holeLayers || []).forEach(l => fieldGroup.removeLayer(l));
+    f.holeLayers = (f.holes || []).map((h, i) => {
+      const l = L.polygon(h, holeStyle()).addTo(fieldGroup);
+      l.on('click', e => { if (draw) return; L.DomEvent.stopPropagation(e); openHolePopup(f, i, e.latlng); });
+      return l;
+    });
+  }
+  function updateFieldLayer(f) { f.layer.setLatLngs(fieldLatLngs(f)); drawHoleLayers(f); }
   fields.forEach(addFieldLayer);
   if (fields.length) map.fitBounds(fieldGroup.getBounds(), { padding: [30, 30], maxZoom: 16 });
   else map.setView([63.08, 21.65], 11);
@@ -255,7 +294,7 @@
   }
 
   async function sceneCloud(f, item) {
-    const key = f.hash + '|' + item.id;
+    const key = 'g2|' + f.hash + '|' + item.id;
     if (cloudCache[key]) return cloudCache[key];
     const scl = await loadBand(f, item, 'scl');
     const st = C.cloudStats(scl);
@@ -360,7 +399,7 @@
     for (let k = 0; k < bad.length; k++) bad[k] = C.SCL_BAD.has(scl[k]) ? 1 : 0;
     const mask = S.mask ? Uint8Array.from(bad, b => b ? 0 : 1) : null;
     const values = C.computeIndex(S.index, bands, mask);
-    return { state: 'ok', values, bad: S.mask ? bad : null, stats: C.stats(values), cloud: sc.cloudPct, item: sc.item };
+    return { state: 'ok', values, bad: S.mask ? bad : null, stats: C.stats(values, f.grid.inner), cloud: sc.cloudPct, item: sc.item };
   }
 
   function clearView() {
@@ -385,7 +424,7 @@
           if (a.state === 'ok' && r.b.state === 'ok') {
             const d = new Float32Array(a.values.length);
             for (let k = 0; k < d.length; k++) d[k] = a.values[k] - r.b.values[k];
-            r.diff = d; r.diffStats = C.stats(d);
+            r.diff = d; r.diffStats = C.stats(d, f.grid.inner);
             if (a.bad || r.b.bad) { r.diffBad = new Uint8Array(d.length); for (let k = 0; k < d.length; k++) r.diffBad[k] = (a.bad && a.bad[k]) || (r.b.bad && r.b.bad[k]) ? 1 : 0; }
           }
         }
@@ -486,13 +525,14 @@
     const r = RT.results[f.id], cmp = RT.resultCmp;
     const ranges = rangesFor();
     let rows = `<tr><td>Pinta-ala</td><td>${fmt(f.grid.areaHa, 2)} ha</td></tr>`;
+    if (f.holes && f.holes.length) rows += `<tr><td>Saarekkeet</td><td>${f.holes.length} kpl, ${fmt(f.grid.holeAreaHa, 2)} ha (ei laskennassa)</td></tr>`;
     if (r && r.a.state === 'ok' && r.a.stats) {
       const st = r.a.stats;
       rows += `<tr><td>Päivä</td><td>${fmtDate(RT.date)} (pilvi ${fmt(r.a.cloud, 0)} %)</td></tr>
         <tr><td>${S.index} keskiarvo</td><td><b>${fmt(st.mean, 3)}</b></td></tr>
         <tr><td>Mediaani</td><td>${fmt(st.median, 3)}</td></tr>
         <tr><td>Vaihtelu 2–98 %</td><td>${fmt(st.p2)} … ${fmt(st.p98)}</td></tr>
-        <tr><td>Pikseleitä</td><td>${st.n} / ${f.grid.n} (10 m)</td></tr>`;
+        <tr><td>Pikseleitä</td><td>${st.n} / ${f.grid.nInner} (10 m)</td></tr>`;
       if (latlng) rows += `<tr><td>Arvo tässä</td><td>${fmt(C.valueAt(f.grid, r.a.values, latlng.lat, latlng.lng), 3)}</td></tr>`;
       if (cmp && r.b && r.b.state === 'ok' && r.diffStats) {
         rows += `<tr><td colspan="2"><hr style="margin:4px 0"></td></tr>
@@ -513,7 +553,7 @@
     const nClear = (RT.scenes[f.id] || []).filter(isClear).length;
     rows += `<tr><td>Pilvettömiä päiviä</td><td>${nClear}</td></tr>`;
     const html = `<div class="pop"><b>${esc(f.name)}</b><table>${rows}</table>
-      <div class="acts"><button type="button" data-act="edit">Muokkaa rajaa</button><button type="button" data-act="rename">Nimeä</button><button type="button" data-act="delete">Poista</button></div></div>`;
+      <div class="acts"><button type="button" data-act="edit">Muokkaa rajaa</button><button type="button" data-act="island">Lisää saareke</button><button type="button" data-act="rename">Nimeä</button><button type="button" data-act="delete">Poista</button></div></div>`;
     const pop = L.popup({ maxWidth: 300 }).setLatLng(latlng || f.layer.getBounds().getCenter()).setContent(html).openOn(map);
     const el = pop.getElement();
     el.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
@@ -521,14 +561,35 @@
     }));
   }
 
+  function openHolePopup(f, i, latlng) {
+    const h = f.holes[i]; if (!h) return;
+    const g = C.buildGrid(h);
+    const html = `<div class="pop"><b>Saareke – ${esc(f.name)}</b><table>
+      <tr><td>Pinta-ala</td><td>${fmt(g.areaHa, 2)} ha</td></tr></table>
+      <div class="hint" style="margin:4px 0 0">Saarekkeen alue ei ole mukana indeksin keskiarvossa eikä muissa luvuissa.</div>
+      <div class="acts"><button type="button" data-act="hedit">Muokkaa saareketta</button><button type="button" data-act="hdel">Poista saareke</button></div></div>`;
+    const pop = L.popup({ maxWidth: 280 }).setLatLng(latlng).setContent(html).openOn(map);
+    pop.getElement().querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
+      map.closePopup();
+      if (b.dataset.act === 'hedit') startDraw(f, { mode: 'hole', holeIdx: i });
+      else if (confirm('Poistetaanko saareke?')) { f.holes.splice(i, 1); holesChanged(f); }
+    }));
+  }
+  // Saarekkeiden muutos: ruudukko uusiksi, näkymä päivitetään (ei uutta kuvahakua)
+  function holesChanged(f) {
+    prepField(f); updateFieldLayer(f); saveFields(); renderFieldList(); refreshView();
+  }
+
   function fieldAction(f, act) {
     if (act === 'edit') startDraw(f);
+    else if (act === 'island') startDraw(f, { mode: 'hole' });
     else if (act === 'rename') {
       const n = prompt('Pellon nimi', f.name);
       if (n && n.trim()) { f.name = n.trim(); saveFields(); renderAll(); if (!RT.date) f.layer.setTooltipContent(esc(f.name)); renderFieldList(); }
     } else if (act === 'delete') {
       if (!confirm(`Poistetaanko pelto "${f.name}"?`)) return;
       fieldGroup.removeLayer(f.layer);
+      (f.holeLayers || []).forEach(l => fieldGroup.removeLayer(l));
       fields = fields.filter(x => x !== f);
       delete RT.scenes[f.id]; delete RT.results[f.id];
       saveFields(); renderFieldList(); buildDates();
@@ -542,16 +603,30 @@
   const vtxIcon = (cls) => L.divIcon({ className: 'vtx' + (cls ? ' ' + cls : ''), iconSize: null });
   const midIcon = L.divIcon({ className: 'mid', iconSize: null });
 
-  function startDraw(editField) {
+  /* startDraw(null)                        uusi pelto
+     startDraw(f)                           pellon rajan muokkaus
+     startDraw(f, {mode:'hole'})            uusi saareke pellolle f
+     startDraw(f, {mode:'hole', holeIdx:i}) saarekkeen i muokkaus */
+  function startDraw(target, opts) {
     if (draw) stopDraw();
     map.closePopup();
-    draw = { pts: editField ? editField.coords.map(c => L.latLng(c[0], c[1])) : [], edit: editField || null, sel: -1, group: L.layerGroup().addTo(map) };
-    if (editField) editField.layer.setStyle({ opacity: 0.3 });
-    $('drawMsg').textContent = editField
-      ? 'Raahaa kulmapisteitä. Uusi piste: raahaa sivun keskellä olevaa katkoviivaympyrää. Poista piste: napauta sitä ja paina Poista valittu piste.'
-      : 'Napauta kartalle pellon kulmapisteet. Pisteitä voi raahata. Napauta ensimmäistä pistettä tai paina Valmis.';
+    const mode = (opts && opts.mode) || 'field';
+    const holeIdx = opts && Number.isInteger(opts.holeIdx) ? opts.holeIdx : -1;
+    const editing = mode === 'field' ? !!target : holeIdx >= 0;
+    const src = !editing ? [] : mode === 'field' ? target.coords : target.holes[holeIdx];
+    draw = { pts: src.map(c => L.latLng(c[0], c[1])), mode, target: target || null, holeIdx, editing, sel: -1, group: L.layerGroup().addTo(map) };
+    if (target) {
+      if (mode === 'field') target.layer.setStyle({ opacity: 0.3 });
+      else if (holeIdx >= 0 && target.holeLayers[holeIdx]) target.holeLayers[holeIdx].setStyle({ opacity: 0.2, fillOpacity: 0 });
+    }
+    const what = mode === 'hole' ? 'saarekkeen' : 'pellon';
+    $('drawMsg').textContent = editing
+      ? `Raahaa ${what} kulmapisteitä. Uusi piste: raahaa sivun keskellä olevaa katkoviivaympyrää. Poista piste: napauta sitä ja paina Poista valittu piste.`
+      : mode === 'hole'
+        ? `Saareke pellolle "${target.name}": napauta kulmapisteet pellon sisälle (esim. kivikko, lato, märkä painanne). Napauta ensimmäistä pistettä tai paina Valmis.`
+        : 'Napauta kartalle pellon kulmapisteet. Pisteitä voi raahata. Napauta ensimmäistä pistettä tai paina Valmis.';
     $('drawbar').style.display = 'block';
-    $('drawUndo').style.display = editField ? 'none' : '';
+    $('drawUndo').style.display = editing ? 'none' : '';
     map.doubleClickZoom.disable();
     map.on('click', onDrawClick);
     redrawDraw();
@@ -560,29 +635,32 @@
     if (!draw) return;
     map.off('click', onDrawClick);
     map.removeLayer(draw.group);
-    if (draw.edit) draw.edit.layer.setStyle(fieldStyle());
+    if (draw.target) {
+      draw.target.layer.setStyle(fieldStyle());
+      (draw.target.holeLayers || []).forEach(l => l.setStyle(holeStyle()));
+    }
     draw = null;
     $('drawbar').style.display = 'none';
     map.doubleClickZoom.enable();
   }
   function onDrawClick(e) {
-    if (!draw || draw.edit) return;
+    if (!draw || draw.editing) return;
     draw.pts.push(e.latlng); draw.sel = -1; redrawDraw();
   }
   function redrawDraw() {
     const g = draw.group; g.clearLayers();
     const pts = draw.pts;
-    const closed = draw.edit || pts.length >= 3;
+    const closed = draw.editing || pts.length >= 3;
     draw.shape = (closed && pts.length >= 3)
-      ? L.polygon(pts, { color: '#e0661b', weight: 3, dashArray: draw.edit ? null : '6 6', fillOpacity: 0.15, interactive: false })
+      ? L.polygon(pts, { color: '#e0661b', weight: 3, dashArray: draw.editing ? null : '6 6', fillOpacity: 0.15, interactive: false })
       : L.polyline(pts, { color: '#e0661b', weight: 3, dashArray: '6 6', interactive: false });
     draw.shape.addTo(g);
     pts.forEach((p, i) => {
-      const m = L.marker(p, { icon: vtxIcon((i === 0 && !draw.edit ? 'first' : '') + (i === draw.sel ? ' sel' : '')), draggable: true, autoPan: true }).addTo(g);
+      const m = L.marker(p, { icon: vtxIcon((i === 0 && !draw.editing ? 'first' : '') + (i === draw.sel ? ' sel' : '')), draggable: true, autoPan: true }).addTo(g);
       m.on('drag', ev => { pts[i] = ev.target.getLatLng(); draw.shape.setLatLngs(pts); });
       m.on('dragend', () => redrawDraw());
       m.on('click', () => {
-        if (i === 0 && !draw.edit && pts.length >= 3) { finishDraw(); return; }
+        if (i === 0 && !draw.editing && pts.length >= 3) { finishDraw(); return; }
         draw.sel = draw.sel === i ? -1 : i; redrawDraw();
       });
     });
@@ -604,20 +682,30 @@
   function finishDraw() {
     if (!draw || draw.pts.length < 3) return;
     const coords = draw.pts.map(p => [+p.lat.toFixed(7), +p.lng.toFixed(7)]);
-    const ed = draw.edit;
+    const { mode, target, holeIdx, editing } = draw;
+    if (mode === 'hole') {
+      // Saarekkeen pisteiden on oltava pellon sisällä
+      const g = target.grid;
+      const outside = coords.filter(c => { const p = C.ll2utm(c[0], c[1], g.zone, g.south); return !C.pointInRing(p[0], p[1], g.polyX, g.polyY); }).length;
+      if (outside) { alert(`${outside} saarekkeen pisteistä on pellon rajan ulkopuolella. Siirrä pisteet pellon sisälle.`); return; }
+      stopDraw();
+      if (editing) target.holes[holeIdx] = coords; else target.holes.push(coords);
+      holesChanged(target);
+      return;
+    }
     stopDraw();
-    if (ed) {
-      ed.coords = coords; prepField(ed); ed.layer.setLatLngs(coords);
-      delete RT.scenes[ed.id]; saveFields(); renderFieldList(); searchFields([ed]);
+    if (editing) {
+      target.coords = coords; prepField(target); updateFieldLayer(target);
+      delete RT.scenes[target.id]; saveFields(); renderFieldList(); searchFields([target]);
     } else {
       const name = (prompt('Pellon nimi', 'Pelto ' + (fields.length + 1)) || '').trim() || ('Pelto ' + (fields.length + 1));
-      const f = prepField({ id: 'f' + Date.now().toString(36), name, coords });
+      const f = prepField({ id: 'f' + Date.now().toString(36), name, coords, holes: [] });
       fields.push(f); addFieldLayer(f); saveFields(); renderFieldList();
       searchFields([f]);
     }
   }
   $('btnDraw').addEventListener('click', () => startDraw(null));
-  $('drawUndo').addEventListener('click', () => { if (draw && !draw.edit) { draw.pts.pop(); draw.sel = -1; redrawDraw(); } });
+  $('drawUndo').addEventListener('click', () => { if (draw && !draw.editing) { draw.pts.pop(); draw.sel = -1; redrawDraw(); } });
   $('drawDelVtx').addEventListener('click', () => { if (draw && draw.sel >= 0 && draw.pts.length > 3) { draw.pts.splice(draw.sel, 1); draw.sel = -1; redrawDraw(); } });
   $('drawDone').addEventListener('click', finishDraw);
   $('drawCancel').addEventListener('click', stopDraw);
@@ -625,80 +713,79 @@
   // ---------- Peltolista, vienti ja tuonti ----------
   function renderFieldList() {
     const ul = $('fieldList');
-    if (!fields.length) { ul.innerHTML = '<li>Ei peltoja. Piirrä pelto kartalle tai tuo GeoJSON.</li>'; return; }
+    if (!fields.length) { ul.innerHTML = '<li>Ei peltoja. Piirrä pelto kartalle tai tuo Shapefile.</li>'; return; }
     ul.innerHTML = fields.map(f => {
       const r = RT.results[f.id];
       const v = r && r.a.stats ? ` · ${S.index} ${fmt(r.a.stats.mean)}` : '';
-      return `<li data-id="${esc(f.id)}"><b>${esc(f.name)}</b> <span class="hint">${fmt(f.grid.areaHa, 2)} ha${v}</span>
+      const isl = f.holes && f.holes.length ? ` · ${f.holes.length} saareke${f.holes.length > 1 ? 'tta' : ''}` : '';
+      return `<li data-id="${esc(f.id)}"><b>${esc(f.name)}</b> <span class="hint">${fmt(f.grid.areaHa, 2)} ha${isl}${v}</span>
         <div class="acts"><button class="btn" type="button" data-act="zoom">🔍 Näytä</button><button class="btn" type="button" data-act="edit">✏️ Muokkaa</button>
+        <button class="btn" type="button" data-act="island">🏝 Lisää saareke</button>
         <button class="btn" type="button" data-act="rename">Nimeä</button><button class="btn danger" type="button" data-act="delete">Poista</button></div></li>`;
     }).join('');
   }
   $('fieldList').addEventListener('click', e => {
     const b = e.target.closest('[data-act]'); if (!b) return;
     const f = fields.find(x => x.id === b.closest('li').dataset.id); if (!f) return;
-    if (b.dataset.act === 'zoom' || b.dataset.act === 'edit') $('dlgFields').close();
+    if (['zoom', 'edit', 'island'].includes(b.dataset.act)) $('dlgFields').close();
+    if (b.dataset.act === 'island') map.fitBounds(f.layer.getBounds(), { padding: [40, 40], maxZoom: 17 });
     fieldAction(f, b.dataset.act);
   });
   $('btnFields').addEventListener('click', () => { renderFieldList(); $('dlgFields').showModal(); });
 
-  $('btnExport').addEventListener('click', () => {
-    const fc = { type: 'FeatureCollection', features: fields.map(f => {
-      const ring = f.coords.map(c => [c[1], c[0]]); ring.push(ring[0]);
-      return { type: 'Feature', properties: { name: f.name, id: f.id }, geometry: { type: 'Polygon', coordinates: [ring] } };
-    }) };
-    const blob = new Blob([JSON.stringify(fc, null, 1)], { type: 'application/geo+json' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'pellot.geojson';
-    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  $('btnExport').addEventListener('click', async () => {
+    if (!fields.length) { alert('Ei vietäviä peltoja.'); return; }
+    try {
+      const blob = await window.PeltoShp.writeShapefile(fields, 'pellot');
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'pellot_shp.zip';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    } catch (err) { alert('Vienti epäonnistui: ' + err.message); }
   });
   $('fileImport').addEventListener('change', async e => {
-    const file = e.target.files[0]; e.target.value = '';
-    if (!file) return;
+    const files = Array.from(e.target.files || []); e.target.value = '';
+    if (!files.length) return;
     try {
-      const gj = JSON.parse(await file.text());
-      const feats = gj.type === 'FeatureCollection' ? gj.features : gj.type === 'Feature' ? [gj] : [{ type: 'Feature', properties: {}, geometry: gj }];
-      const crsName = gj.crs && gj.crs.properties && gj.crs.properties.name || '';
-      const added = [];
-      feats.forEach((ft, n) => {
-        const g = ft.geometry; if (!g) return;
-        const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
-        polys.forEach((poly, pi) => {
-          let ring = poly[0].slice();
-          if (ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
-          if (ring.length < 3) return;
-          const projected = Math.abs(ring[0][0]) > 180 || /3067/.test(crsName);
-          const coords = ring.map(p => projected ? C.utm2ll(p[0], p[1], 35, false) : [p[1], p[0]]).map(c => [+c[0].toFixed(7), +c[1].toFixed(7)]);
-          const pr = ft.properties || {};
-          const base = pr.name || pr.nimi || pr.NIMI || pr.PERUSLOHKOTUNNUS || pr.peruslohkotunnus || ('Tuotu ' + (fields.length + added.length + 1));
-          const f = prepField({ id: 'f' + Date.now().toString(36) + n + '_' + pi, name: String(base) + (polys.length > 1 ? ` (${pi + 1})` : ''), coords });
-          added.push(f);
-        });
-      });
-      if (!added.length) { alert('Tiedostosta ei löytynyt polygoneja.'); return; }
+      const list = await window.PeltoShp.readShapefile(files);
+      if (!list.length) { alert('Tiedostosta ei löytynyt polygoneja.'); return; }
+      const t = Date.now().toString(36);
+      const added = list.map((g, i) => prepField({ id: 'f' + t + '_' + i, name: g.name, coords: g.coords, holes: g.holes || [] }));
       added.forEach(f => { fields.push(f); addFieldLayer(f); });
       saveFields(); renderFieldList();
       map.fitBounds(fieldGroup.getBounds(), { padding: [30, 30], maxZoom: 16 });
+      const nh = added.reduce((s, f) => s + f.holes.length, 0);
+      setStatus(`Tuotiin ${added.length} peltoa` + (nh ? ` ja ${nh} saareketta.` : '.'));
       searchFields(added);
     } catch (err) { alert('Tuonti epäonnistui: ' + err.message); }
   });
 
   // ---------- Asetukset ----------
   function fillSettings() {
-    $('setStart').value = S.start; $('setEnd').value = S.end;
+    $('setStart').value = fmtDate(S.start); $('setEnd').value = fmtDate(S.end);
     $('setFieldCloud').value = S.fieldCloud; $('setSceneCloud').value = S.sceneCloud;
     $('setEndToday').checked = !!S.endToday;
     $('setMask').checked = !!S.mask; $('setOpacity').value = S.opacity; $('setCollection').value = S.collection;
     $('setMsg').textContent = '';
   }
   $('btnSettings').addEventListener('click', () => { fillSettings(); $('dlgSettings').showModal(); });
+  // Kalenteripainike: avaa selaimen oman kalenterin, tulos kirjoitetaan suomalaisessa muodossa
+  document.querySelectorAll('[data-pick]').forEach(btn => {
+    const txt = $(btn.dataset.pick), cal = $(btn.dataset.pick + 'Cal');
+    btn.addEventListener('click', () => {
+      cal.value = parseFi(txt.value) || '';
+      try { cal.showPicker(); } catch (e) { cal.focus(); cal.click(); }
+    });
+    cal.addEventListener('change', () => { if (cal.value) txt.value = fmtDate(cal.value); });
+  });
   $('setOpacity').addEventListener('input', e => {
     S.opacity = Number(e.target.value); saveSettings();
     overlayGroup.eachLayer(l => l.setOpacity && l.setOpacity(S.opacity));
   });
   $('setApply').addEventListener('click', () => {
     const clamp = (v, a, b, d) => { v = Number(v); return Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : d; };
+    const st = parseFi($('setStart').value), en = parseFi($('setEnd').value);
+    if (!st || !en) { $('setMsg').textContent = 'Tarkista päivämäärät – muoto pp.kk.vvvv, esim. 15.5.2026.'; return; }
     const n = {
-      start: $('setStart').value || S.start, end: $('setEnd').value || S.end,
+      start: st, end: en,
       fieldCloud: clamp($('setFieldCloud').value, 0, 100, 10), sceneCloud: clamp($('setSceneCloud').value, 0, 100, 90),
       mask: $('setMask').checked, collection: $('setCollection').value, endToday: $('setEndToday').checked
     };
