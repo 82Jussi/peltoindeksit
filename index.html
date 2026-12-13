@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Peltoindeksit</title>
+<meta name="theme-color" content="#2e7d32">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Peltoindeksit">
+<link rel="stylesheet" href="lib/leaflet.css">
+<style>
+  /* Värimaailma Lämpösumma-sovelluksen mukaan */
+  :root { --g:#2e7d32; --gd:#1b5e20; --bg:#fff; --page:#f3f3f3; --fg:#202124; --mut:#5f6368; --line:#ddd; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; font-family: Arial, sans-serif; color:var(--fg); background:var(--page); overflow:hidden; }
+  body { display:flex; flex-direction:column; }
+  header { background:var(--g); color:#fff; padding:calc(8px + env(safe-area-inset-top)) 12px 8px; display:flex; align-items:center;
+    justify-content:space-between; gap:8px; flex-wrap:wrap; box-shadow:0 2px 4px rgba(0,0,0,.2); z-index:1100; }
+  header .brand { display:flex; align-items:center; gap:8px; font-size:22px; font-weight:bold; white-space:nowrap; }
+  header .brand img { width:30px; height:30px; border-radius:7px; }
+  main { position:relative; flex:1; min-height:0; }
+  #map { position:absolute; inset:0; }
+  button, select, input { font: inherit; }
+  .btn { background:var(--bg); color:var(--fg); border:1px solid #ccc; border-radius:6px; padding:8px 12px; min-height:40px; cursor:pointer; box-shadow:0 1px 4px rgba(0,0,0,.25); }
+  input[type=range], input[type=checkbox] { accent-color:var(--g); }
+  .btn.primary { background:var(--g); color:#fff; border-color:var(--g); }
+  .btn.danger { background:#b3261e; color:#fff; border-color:#b3261e; }
+  .btn:disabled { opacity:.5; }
+  .btn:focus-visible, select:focus-visible, input:focus-visible { outline:2px solid var(--g); outline-offset:1px; }
+  #topbar { display:flex; gap:6px; flex-wrap:wrap; }
+  #topbar .btn { background:rgba(255,255,255,.15); color:#fff; border-color:rgba(255,255,255,.55); box-shadow:none; min-height:38px; }
+  #topbar .btn:hover { background:rgba(255,255,255,.28); }
+  #topbar .btn.primary { background:#fff; color:var(--g); border-color:#fff; font-weight:bold; }
+  #drawbar { position:absolute; z-index:1001; top:10px; left:56px; right:10px; max-width:560px; background:var(--bg); color:var(--fg);
+    border-radius:10px; padding:10px; box-shadow:0 2px 10px rgba(0,0,0,.3); display:none; }
+  #drawbar .row { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  #panel { position:absolute; z-index:1000; left:10px; right:10px; bottom:calc(10px + env(safe-area-inset-bottom)); background:var(--bg); color:var(--fg); border-radius:10px;
+    box-shadow:0 2px 4px rgba(0,0,0,.15), 0 2px 12px rgba(0,0,0,.2); padding:6px 12px 10px; max-width:760px; margin:0 auto; }
+  #panelHandle { width:100%; border:0; background:none; padding:2px 0 6px; cursor:pointer; color:var(--mut); }
+  #panelHandle span { display:block; width:44px; height:5px; border-radius:3px; background:var(--line); margin:0 auto; }
+  #panel.collapsed .pbody { display:none; }
+  .prow { display:flex; gap:8px; flex-wrap:wrap; align-items:end; margin-bottom:8px; }
+  .prow label { display:flex; flex-direction:column; font-size:13px; font-weight:600; color:var(--fg); gap:2px; flex:1 1 140px; min-width:0; }
+  .prow select, .prow input[type=date], .prow input[type=number] { width:100%; padding:6px; font-size:16px; font-weight:normal; border-radius:6px; border:1px solid #ccc; background:var(--bg); color:var(--fg); min-height:38px; }
+  .chk { flex-direction:row !important; align-items:center; gap:6px !important; font-size:14px !important; accent-color:var(--g); color:var(--fg) !important; flex:0 0 auto !important; min-height:38px; }
+  #status { font-size:13px; color:var(--mut); min-height:18px; }
+  #progress { height:4px; background:var(--line); border-radius:2px; overflow:hidden; margin-top:4px; display:none; }
+  #progress div { height:100%; width:0; background:var(--g); transition:width .2s; }
+  #legend { position:absolute; z-index:999; right:10px; background:var(--bg); color:var(--fg); border-radius:10px; padding:6px 10px; font-size:12px;
+    box-shadow:0 2px 4px rgba(0,0,0,.15), 0 1px 8px rgba(0,0,0,.2); min-width:180px; max-width:260px; display:none; }
+  #legend .bar { height:12px; border-radius:3px; margin:4px 0 2px; }
+  #legend .lbl { display:flex; justify-content:space-between; }
+  dialog { border:0; border-radius:10px; padding:0; width:min(560px, 94vw); max-height:88vh; background:var(--page); color:var(--fg); }
+  dialog::backdrop { background:rgba(0,0,0,.4); }
+  .dhead { display:flex; justify-content:space-between; align-items:center; padding:10px 12px; position:sticky; top:0; background:var(--g); color:#fff; z-index:1; }
+  .dhead h2 { font-size:19px; margin:0; }
+  .dhead .btn { background:rgba(255,255,255,.15); color:#fff; border-color:rgba(255,255,255,.55); box-shadow:none; }
+  .dbody { padding:12px 14px; overflow:auto; }
+  .dbody .prow label { flex:1 1 200px; }
+  .hint { font-size:12px; color:var(--mut); margin:2px 0 10px; }
+  .flist { list-style:none; padding:0; margin:0; }
+  .flist li { background:var(--bg); border-radius:10px; padding:10px; margin-bottom:10px; box-shadow:0 2px 4px rgba(0,0,0,.15); }
+  .flist .acts { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+  .flist .acts .btn { min-height:34px; padding:5px 10px; box-shadow:none; }
+  .flabel { background:rgba(255,255,255,.88); border:0; border-radius:6px; box-shadow:0 1px 3px rgba(0,0,0,.35); font-size:12px; padding:2px 6px; color:#111; text-align:center; }
+  .flabel::before { display:none; }
+  .vtx { width:18px !important; height:18px !important; margin:-9px 0 0 -9px !important; border-radius:50%; background:#fff; border:3px solid #e0661b; box-shadow:0 0 3px #000; }
+  .vtx.first { border-color:#2e7d32; width:22px !important; height:22px !important; margin:-11px 0 0 -11px !important; }
+  .vtx.sel { background:#e0661b; }
+  .mid { width:14px !important; height:14px !important; margin:-7px 0 0 -7px !important; border-radius:50%; background:rgba(255,255,255,.7); border:2px dashed #e0661b; }
+  .pop table { border-collapse:collapse; font-size:13px; }
+  .pop td { padding:1px 6px 1px 0; }
+  .pop .acts { display:flex; gap:4px; flex-wrap:wrap; margin-top:6px; }
+  .pop .acts button { font-size:12px; padding:4px 8px; border-radius:6px; border:1px solid #bbb; background:#f4f4f4; cursor:pointer; }
+  .leaflet-control-layers { font-size:13px; }
+  @media (max-width:600px) { #topbar .txt { display:none; } header .brand { font-size:20px; } }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand"><img src="icon-192.png" alt="">Peltoindeksit</span>
+  <div id="topbar">
+  <button class="btn primary" id="btnDraw" type="button">✏️ <span class="txt">Piirrä pelto</span></button>
+  <button class="btn" id="btnFields" type="button">🌾 <span class="txt">Pellot</span></button>
+  <button class="btn" id="btnRefresh" type="button" title="Hae kuvat uudelleen">⟳ <span class="txt">Hae kuvat</span></button>
+  <button class="btn" id="btnLocate" type="button" title="Oma sijainti">📍</button>
+    <button class="btn" id="btnSettings" type="button" title="Asetukset">⚙️</button>
+  </div>
+</header>
+
+<main>
+<div id="map"></div>
+
+<div id="drawbar">
+  <div id="drawMsg">Napauta kartalle pellon kulmapisteet. Pisteitä voi raahata. Napauta ensimmäistä pistettä tai paina Valmis.</div>
+  <div class="row">
+    <button class="btn" id="drawUndo" type="button">↶ Kumoa piste</button>
+    <button class="btn" id="drawDelVtx" type="button" disabled>🗑 Poista valittu piste</button>
+    <button class="btn primary" id="drawDone" type="button">✓ Valmis</button>
+    <button class="btn" id="drawCancel" type="button">✕ Peru</button>
+  </div>
+</div>
+
+<div id="legend" aria-live="polite"></div>
+
+<div id="panel">
+  <button id="panelHandle" type="button" aria-label="Näytä tai piilota ohjauspaneeli"><span></span></button>
+  <div class="pbody">
+    <div class="prow">
+      <label>Indeksi<select id="selIndex"></select></label>
+      <label>Päivä<select id="selDate"><option value="">–</option></select></label>
+    </div>
+    <div class="prow">
+      <label>Väriskaala
+        <select id="selScale">
+          <option value="fixed">Kiinteä (kaikki pellot ja päivät samalla)</option>
+          <option value="common">Kaikki pellot samalla, automaattinen</option>
+          <option value="field">Peltokohtainen (erot pellon sisällä)</option>
+        </select>
+      </label>
+      <label class="chk"><input type="checkbox" id="chkCompare"> Vertaa</label>
+      <label id="cmpWrap" style="display:none">Verrattava päivä<select id="selCmpDate"></select></label>
+    </div>
+    <div id="status" aria-live="polite">Piirrä pelto aloittaaksesi.</div>
+    <div id="progress"><div></div></div>
+  </div>
+</div>
+</main>
+
+<dialog id="dlgSettings">
+  <div class="dhead"><h2>Asetukset</h2><button class="btn" type="button" data-close>✕</button></div>
+  <div class="dbody">
+    <div class="prow">
+      <label>Alkupäivä<input type="date" id="setStart"></label>
+      <label>Loppupäivä<input type="date" id="setEnd"></label>
+    </div>
+    <div class="prow"><label class="chk"><input type="checkbox" id="setEndToday"> Loppupäivä on aina tämä päivä (aikaväli liukuu)</label></div>
+    <p class="hint">Aikaväli, jolta kuvat haetaan. Pidempi väli = enemmän päiviä mutta hitaampi haku (pilvisyys lasketaan jokaiselle päivälle).</p>
+    <div class="prow">
+      <label>Pellon pilvisyysraja %<input type="number" id="setFieldCloud" min="0" max="100" step="1"></label>
+      <label>Koko kuvan pilvisyysraja %<input type="number" id="setSceneCloud" min="0" max="100" step="1"></label>
+    </div>
+    <p class="hint"><b>Pellon pilvisyysraja</b> on tärkein: päivä näytetään pellolle vain, jos pilven, varjon, lumen tai virheellisten pikselien osuus pellon alueella on enintään tämä. Koko kuvan raja on esisuodatin (100 × 100 km ruutu) – pidä se korkeana (esim. 90), ettei pellon kohdalta selkeitä päiviä karsiudu.</p>
+    <div class="prow">
+      <label class="chk"><input type="checkbox" id="setMask"> Peitä pilviset pikselit (harmaa raidoitus)</label>
+    </div>
+    <div class="prow">
+      <label>Värikerroksen peittävyys <input type="range" id="setOpacity" min="0.2" max="1" step="0.05"></label>
+    </div>
+    <div class="prow">
+      <label>Aineisto
+        <select id="setCollection">
+          <option value="sentinel-2-l2a">Sentinel-2 L2A (suositus)</option>
+          <option value="sentinel-2-c1-l2a">Sentinel-2 L2A Collection 1 (kokeellinen)</option>
+        </select>
+      </label>
+    </div>
+    <p class="hint">Data: Copernicus Sentinel-2 (ESA), haku Earth Search -palvelusta (Element 84, AWS). Ei vaadi tunnuksia. Jos Collection 1 ei lataudu (selaimen CORS-esto), käytä suositeltua aineistoa.</p>
+    <div class="prow">
+      <button class="btn primary" type="button" id="setApply">Käytä asetukset</button>
+      <button class="btn" type="button" id="setClearCache">Tyhjennä pilvisyysvälimuisti</button>
+    </div>
+    <div id="setMsg" class="hint" aria-live="polite"></div>
+  </div>
+</dialog>
+
+<dialog id="dlgFields">
+  <div class="dhead"><h2>Pellot</h2><button class="btn" type="button" data-close>✕</button></div>
+  <div class="dbody">
+    <ul class="flist" id="fieldList"></ul>
+    <div class="prow">
+      <button class="btn" type="button" id="btnExport">⬇ Vie GeoJSON</button>
+      <label class="btn" style="flex:0 0 auto;flex-direction:row;color:var(--fg);font-size:inherit;justify-content:center;align-items:center">⬆ Tuo GeoJSON
+        <input type="file" id="fileImport" accept=".geojson,.json,application/geo+json,application/json" hidden></label>
+    </div>
+    <p class="hint">Vienti/tuonti siirtää pellot esim. tietokoneelta puhelimeen. Tuonti hyväksyy WGS84-koordinaatit sekä ETRS-TM35FIN (EPSG:3067) -koordinaatit, esim. peruslohkoaineiston.</p>
+  </div>
+</dialog>
+
+<script src="lib/leaflet.js"></script>
+<script src="lib/geotiff.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

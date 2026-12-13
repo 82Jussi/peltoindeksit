@@ -1,0 +1,24 @@
+PELTOINDEKSIT – Sentinel-2 PWA
+==============================
+NDVI, NDRE, GNDVI, EVI, SAVI, NDMI ja NDWI pelloille Sentinel-2-kuvista.
+Ei tunnuksia eikä palvelinta: kuvat haetaan Earth Search -luettelosta (Element 84 / AWS).
+
+TIEDOSTOT (kaikki juurikansiossa, paitsi lib/)
+  index.html, app.js, core.js        sovellus
+  manifest.webmanifest, sw.js        PWA-asennus ja välimuisti
+  icon-512.png, icon-192.png,
+  icon-maskable-512.png,
+  apple-touch-icon.png, favicon-32.png   kuvakkeet
+  lib/                               Leaflet 1.9.4 ja geotiff.js 2.1.3 (lisenssit mukana)
+
+GITHUB PAGES
+  Lataa KAIKKI tiedostot ja lib-kansio repositoryn juureen (Add file > Upload files),
+  Commit changes. Jos aiemmin ladattu icons-kansio on repossa, sen voi poistaa.
+  Settings > Pages > Deploy from a branch > main / (root) > Save.
+
+PÄIVITYS PUHELIMESSA
+  Sulje sovellus kokonaan ja avaa uudelleen (tarvittaessa kahdesti).
+  Kotinäytön kuvake päivittyy vasta, kun sovellus poistetaan ja asennetaan uudelleen.
+
+KOKEILU KONEELLA
+  python -m http.server 8000  ->  http://localhost:8000

@@ -1,0 +1,748 @@
+/* Peltoindeksit – käyttöliittymä */
+(function () {
+  'use strict';
+  const C = window.PeltoCore;
+  const STAC = 'https://earth-search.aws.element84.com/v1';
+  const BAND_KEYS = {
+    red: ['red', 'B04'], green: ['green', 'B03'], blue: ['blue', 'B02'], nir: ['nir', 'B08'],
+    rededge1: ['rededge1', 'B05'], swir16: ['swir16', 'B11'], scl: ['scl', 'SCL']
+  };
+  const MIN_COVER = 80; // % pellosta oltava kuvan data-alueella
+
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmtDate = d => { const [y, m, dd] = d.split('-'); return `${+dd}.${+m}.${y}`; };
+  const isoDay = dt => dt.toISOString().slice(0, 10);
+  const fmt = (v, d = 2) => (v === null || v === undefined || Number.isNaN(v)) ? '–' : v.toFixed(d);
+  const fmtSigned = (v, d = 2) => (Number.isNaN(v) || v === null || v === undefined) ? '–' : (v > 0 ? '+' : '') + v.toFixed(d);
+
+  // ---------- Tallennus ----------
+  const store = {
+    get(k, def) { try { const v = localStorage.getItem('pelto.' + k); return v ? JSON.parse(v) : def; } catch (e) { return def; } },
+    set(k, v) { try { localStorage.setItem('pelto.' + k, JSON.stringify(v)); } catch (e) { console.warn('Tallennus epäonnistui', e); } }
+  };
+  const today = new Date();
+  const defStart = new Date(today.getTime() - 120 * 864e5);
+  const S = Object.assign({
+    start: isoDay(defStart), end: isoDay(today), fieldCloud: 10, sceneCloud: 90, mask: true, opacity: 0.9,
+    collection: 'sentinel-2-l2a', endToday: true, index: 'NDVI', scale: 'fixed', basemap: 'Ilmakuva'
+  }, store.get('settings', {}));
+  const saveSettings = () => store.set('settings', S);
+
+  let fields = store.get('fields', []); // {id, name, coords:[[lat,lng],...]}
+  const saveFields = () => store.set('fields', fields.map(f => ({ id: f.id, name: f.name, coords: f.coords })));
+  let cloudCache = store.get('cloud', {});
+  const saveCloud = () => {
+    const keys = Object.keys(cloudCache);
+    if (keys.length > 6000) keys.slice(0, keys.length - 5000).forEach(k => delete cloudCache[k]);
+    store.set('cloud', cloudCache);
+  };
+
+  function hashCoords(coords) {
+    const s = coords.map(c => c[0].toFixed(6) + ',' + c[1].toFixed(6)).join(';');
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36);
+  }
+
+  // Ajonaikainen tila
+  const RT = {
+    scenes: {},       // fieldId -> [{date, item, cloudPct, coverPct}]
+    dates: [],        // [{date, clear, total, avgCloud}]
+    date: '', cmpDate: '', compare: false,
+    results: {},      // fieldId -> tulos
+    searchToken: 0, viewToken: 0
+  };
+  fields.forEach(prepField);
+
+  function prepField(f) {
+    f.grid = C.buildGrid(f.coords);
+    f.hash = hashCoords(f.coords);
+    return f;
+  }
+
+  // ---------- Kartta ----------
+  const map = L.map('map', { zoomControl: true, doubleClickZoom: true });
+  map.createPane('indexPane'); map.getPane('indexPane').style.zIndex = 350;
+  const bases = {
+    'Ilmakuva': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      { maxZoom: 19, maxNativeZoom: 18, attribution: 'Ilmakuva © Esri' }),
+    'Peruskartta (OSM)': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+      { maxZoom: 19, attribution: '© OpenStreetMap' })
+  };
+  (bases[S.basemap] || bases['Ilmakuva']).addTo(map);
+  L.control.layers(bases, null, { position: 'topright' }).addTo(map);
+  map.on('baselayerchange', e => { S.basemap = e.name; saveSettings(); });
+  map.attributionControl.addAttribution('Copernicus Sentinel -data (ESA) · Earth Search');
+  const overlayGroup = L.layerGroup().addTo(map);
+  const fieldGroup = L.featureGroup().addTo(map);
+  // Kartan koko päivitetään, jos otsikkopalkin korkeus muuttuu (esim. puhelimen kääntö)
+  new ResizeObserver(() => map.invalidateSize()).observe($('map'));
+
+  function fieldStyle() { return { color: '#ffffff', weight: 2, opacity: 0.95, fillOpacity: 0.04, fillColor: '#fff' }; }
+  function addFieldLayer(f) {
+    f.layer = L.polygon(f.coords, fieldStyle()).addTo(fieldGroup);
+    f.layer.bindTooltip(esc(f.name), { permanent: true, direction: 'center', className: 'flabel' });
+    f.layer.on('click', e => { if (draw) return; openFieldPopup(f, e.latlng); });
+  }
+  fields.forEach(addFieldLayer);
+  if (fields.length) map.fitBounds(fieldGroup.getBounds(), { padding: [30, 30], maxZoom: 16 });
+  else map.setView([63.08, 21.65], 11);
+
+  // ---------- Käyttöliittymän perusosat ----------
+  const selIndex = $('selIndex'), selDate = $('selDate'), selScale = $('selScale'), selCmpDate = $('selCmpDate');
+  Object.entries(C.INDICES).forEach(([k, d]) => selIndex.add(new Option(d.name, k)));
+  selIndex.value = S.index; selScale.value = S.scale;
+
+  function setStatus(msg) { $('status').textContent = msg; }
+  function setProgress(frac) {
+    const p = $('progress');
+    if (frac === null) { p.style.display = 'none'; return; }
+    p.style.display = 'block'; p.firstElementChild.style.width = Math.round(frac * 100) + '%';
+  }
+  function placeLegend() {
+    const ph = $('panel').getBoundingClientRect().height;
+    $('legend').style.bottom = (ph + 20) + 'px';
+  }
+  new ResizeObserver(placeLegend).observe($('panel'));
+  $('panelHandle').addEventListener('click', () => { $('panel').classList.toggle('collapsed'); setTimeout(placeLegend, 0); });
+
+  selIndex.addEventListener('change', () => { S.index = selIndex.value; saveSettings(); refreshView(); });
+  selScale.addEventListener('change', () => { S.scale = selScale.value; saveSettings(); renderAll(); });
+  selDate.addEventListener('change', () => { RT.date = selDate.value; refreshView(); });
+  selCmpDate.addEventListener('change', () => { RT.cmpDate = selCmpDate.value; refreshView(); });
+  $('chkCompare').addEventListener('change', e => {
+    RT.compare = e.target.checked; $('cmpWrap').style.display = RT.compare ? '' : 'none';
+    if (RT.compare && !RT.cmpDate) {
+      const i = RT.dates.findIndex(d => d.date === RT.date);
+      const other = RT.dates[i + 1] || RT.dates[i - 1];
+      if (other) { RT.cmpDate = other.date; selCmpDate.value = other.date; }
+    }
+    refreshView();
+  });
+
+  // ---------- GeoTIFF ----------
+  let GT = null;
+  async function geotiffLib() {
+    if (GT) return GT;
+    if (window.GeoTIFF && window.GeoTIFF.fromUrl) return (GT = window.GeoTIFF);
+    GT = await import('https://esm.sh/geotiff@2.1.3');
+    return GT;
+  }
+  const imgCache = new Map();
+  function getImage(url) {
+    if (imgCache.has(url)) { const p = imgCache.get(url); imgCache.delete(url); imgCache.set(url, p); return p; }
+    const p = (async () => { const lib = await geotiffLib(); const t = await lib.fromUrl(url, { cache: true }); return t.getImage(); })();
+    imgCache.set(url, p);
+    p.catch(() => imgCache.delete(url));
+    while (imgCache.size > 80) imgCache.delete(imgCache.keys().next().value);
+    return p;
+  }
+
+  function hrefOf(asset) {
+    const h = asset.href;
+    const m = /^s3:\/\/([^/]+)\/(.+)$/.exec(h);
+    return m ? `https://${m[1]}.s3.us-west-2.amazonaws.com/${m[2]}` : h;
+  }
+  function assetFor(item, band) {
+    for (const k of BAND_KEYS[band]) if (item.assets[k] && /\.tiff?$/i.test(item.assets[k].href.split('?')[0])) return item.assets[k];
+    return null;
+  }
+  function itemEpsg(item) {
+    const p = item.properties;
+    if (p['proj:epsg']) return p['proj:epsg'];
+    if (p['proj:code']) return Number(String(p['proj:code']).split(':').pop());
+    return null;
+  }
+
+  /* Offset (BOA_ADD_OFFSET) -korjaus.
+     - Collection 1: data on alkuperäistä, käytetään metatiedon scale/offset-arvoja.
+     - Vanha sentinel-2-l2a: osassa tiedostoista offset on jo poistettu, eikä metatietoon voi luottaa.
+       Tarkistetaan kuvan karkeimmasta yleiskuvasta, onko NIR-kaistalla tummia (vesi) arvoja alle 800:
+       jos on, offset on jo poistettu (0); muuten käytetään -0.1. Tulos tallennetaan välimuistiin. */
+  const offsetCache = store.get('offs', {});
+  const offsetPending = new Map();
+  function itemOffset(item, declared) {
+    if (item.collection !== 'sentinel-2-l2a') return Promise.resolve(declared);
+    const p = item.properties;
+    const pb = parseFloat(p['s2:processing_baseline'] || '0');
+    if (pb && pb < 4) return Promise.resolve(0);
+    if (p['earthsearch:boa_offset_applied'] === true) return Promise.resolve(0);
+    if (item.id in offsetCache) return Promise.resolve(offsetCache[item.id]);
+    if (offsetPending.has(item.id)) return offsetPending.get(item.id);
+    const pr = (async () => {
+      const asset = assetFor(item, 'nir');
+      const lib = await geotiffLib();
+      const t = await lib.fromUrl(hrefOf(asset));
+      const n = await t.getImageCount();
+      const img = await t.getImage(n - 1);
+      const [band] = await img.readRasters({ samples: [0], interleave: false });
+      let valid = 0, low = 0;
+      for (let k = 0; k < band.length; k++) { const v = band[k]; if (!v) continue; valid++; if (v < 800) low++; }
+      const off = (valid && low / valid > 0.002) ? 0 : -0.1;
+      offsetCache[item.id] = off;
+      const keys = Object.keys(offsetCache); if (keys.length > 3000) keys.slice(0, 1000).forEach(k => delete offsetCache[k]);
+      store.set('offs', offsetCache);
+      return off;
+    })();
+    offsetPending.set(item.id, pr);
+    pr.catch(() => {}).finally(() => offsetPending.delete(item.id));
+    return pr;
+  }
+  async function convFor(item, asset, band) {
+    if (band === 'scl') return { conv: v => v, nodata: 0 };
+    const rb = (asset['raster:bands'] || asset.bands || [])[0] || {};
+    const scale = rb.scale ?? 0.0001;
+    const offset = await itemOffset(item, rb.offset ?? 0);
+    return { conv: v => v * scale + offset, nodata: rb.nodata ?? 0 };
+  }
+
+  const bandCache = new Map();
+  async function loadBand(f, item, band) {
+    const key = f.hash + '|' + item.id + '|' + band;
+    if (bandCache.has(key)) return bandCache.get(key);
+    const asset = assetFor(item, band);
+    if (!asset) throw new Error('Kaistaa ' + band + ' ei löydy kuvasta');
+    const p = (async () => {
+      const image = await getImage(hrefOf(asset));
+      const { conv, nodata } = await convFor(item, asset, band);
+      return C.sampleImage(image, f.grid, { conv, nodata, fallbackEpsg: itemEpsg(item) });
+    })();
+    bandCache.set(key, p);
+    p.catch(() => bandCache.delete(key));
+    while (bandCache.size > 400) bandCache.delete(bandCache.keys().next().value);
+    return p;
+  }
+
+  async function pool(tasks, n, onDone) {
+    let i = 0, done = 0;
+    const worker = async () => {
+      while (i < tasks.length) { const t = tasks[i++]; try { await t(); } catch (e) { console.warn(e); } done++; onDone && onDone(done, tasks.length); }
+    };
+    await Promise.all(Array.from({ length: Math.min(n, tasks.length) }, worker));
+  }
+
+  // ---------- STAC-haku ----------
+  async function stacSearch(f) {
+    const ring = f.coords.map(c => [c[1], c[0]]); ring.push(ring[0]);
+    const base = {
+      collections: [S.collection], intersects: { type: 'Polygon', coordinates: [ring] },
+      datetime: `${S.start}T00:00:00Z/${S.end}T23:59:59Z`, limit: 100,
+      query: { 'eo:cloud_cover': { lte: Number(S.sceneCloud) } }
+    };
+    const run = async (body) => {
+      let url = STAC + '/search', method = 'POST', req = body, items = [], guard = 0;
+      while (url && guard++ < 20) {
+        const r = await fetch(url, method === 'POST'
+          ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) } : {});
+        if (!r.ok) throw new Error('STAC-haku epäonnistui (' + r.status + ')');
+        const j = await r.json();
+        items.push(...(j.features || []));
+        const nx = (j.links || []).find(l => l.rel === 'next');
+        if (!nx || !(j.features || []).length) break;
+        url = nx.href; method = (nx.method || 'GET').toUpperCase();
+        if (nx.body) req = nx.merge ? Object.assign({}, req, nx.body) : nx.body;
+      }
+      return items;
+    };
+    try { return await run(Object.assign({ sortby: [{ field: 'properties.datetime', direction: 'desc' }] }, base)); }
+    catch (e) { return await run(base); }
+  }
+
+  function fieldBBox(f) {
+    const lats = f.coords.map(c => c[0]), lons = f.coords.map(c => c[1]);
+    return [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)];
+  }
+
+  async function sceneCloud(f, item) {
+    const key = f.hash + '|' + item.id;
+    if (cloudCache[key]) return cloudCache[key];
+    const scl = await loadBand(f, item, 'scl');
+    const st = C.cloudStats(scl);
+    const r = { c: st.cloudPct === null ? null : Math.round(st.cloudPct * 10) / 10, v: Math.round(st.coverPct) };
+    cloudCache[key] = r;
+    return r;
+  }
+
+  // Hakee kuvat ja pilvisyydet annetuille pelloille
+  async function searchFields(list) {
+    if (!list.length) { buildDates(); return; }
+    const token = ++RT.searchToken;
+    setStatus('Haetaan kuvaluetteloa…'); setProgress(0);
+    const perField = {};
+    try {
+      await Promise.all(list.map(async f => { perField[f.id] = await stacSearch(f); }));
+    } catch (e) {
+      setProgress(null); setStatus('Virhe kuvahaussa: ' + e.message + ' (tarkista verkkoyhteys)'); return;
+    }
+    if (token !== RT.searchToken) return;
+    // Päiväkohtaiset ehdokkaat
+    const tasks = [];
+    const plan = {};
+    list.forEach(f => {
+      const bb = fieldBBox(f);
+      const byDate = {};
+      perField[f.id].forEach(it => {
+        const d = (it.properties.datetime || '').slice(0, 10); if (!d) return;
+        (byDate[d] = byDate[d] || []).push(it);
+      });
+      plan[f.id] = [];
+      Object.entries(byDate).forEach(([d, items]) => {
+        items.sort((a, b) => {
+          const ca = a.bbox && a.bbox[0] <= bb[0] && a.bbox[1] <= bb[1] && a.bbox[2] >= bb[2] && a.bbox[3] >= bb[3] ? 0 : 1;
+          const cb = b.bbox && b.bbox[0] <= bb[0] && b.bbox[1] <= bb[1] && b.bbox[2] >= bb[2] && b.bbox[3] >= bb[3] ? 0 : 1;
+          return ca - cb || (a.properties['eo:cloud_cover'] ?? 100) - (b.properties['eo:cloud_cover'] ?? 100);
+        });
+        const entry = { date: d, item: null, cloudPct: null, coverPct: 0, candidates: items };
+        plan[f.id].push(entry);
+        tasks.push(async () => {
+          for (const it of items) {
+            const r = await sceneCloud(f, it);
+            if (!entry.item || r.v > entry.coverPct) { entry.item = it; entry.cloudPct = r.c; entry.coverPct = r.v; }
+            if (r.v >= 95) break;
+          }
+        });
+      });
+    });
+    const totalDates = tasks.length;
+    setStatus(`Lasketaan pilvisyys ${totalDates} kuvalle…`);
+    await pool(tasks, 6, (d, n) => {
+      if (token !== RT.searchToken) return;
+      setProgress(d / n); setStatus(`Lasketaan pellon pilvisyys: ${d}/${n}`);
+    });
+    saveCloud();
+    if (token !== RT.searchToken) return;
+    list.forEach(f => {
+      RT.scenes[f.id] = plan[f.id].filter(e => e.item).map(e => ({ date: e.date, item: e.item, cloudPct: e.cloudPct, coverPct: e.coverPct }))
+        .sort((a, b) => b.date.localeCompare(a.date));
+    });
+    setProgress(null);
+    buildDates();
+  }
+
+  function isClear(sc) { return sc && sc.coverPct >= MIN_COVER && sc.cloudPct !== null && sc.cloudPct <= Number(S.fieldCloud); }
+  function sceneFor(f, date) { return (RT.scenes[f.id] || []).find(s => s.date === date) || null; }
+
+  function buildDates() {
+    const map_ = {};
+    fields.forEach(f => (RT.scenes[f.id] || []).forEach(sc => {
+      const e = map_[sc.date] = map_[sc.date] || { date: sc.date, clear: 0, total: fields.length, cl: [] };
+      if (isClear(sc)) { e.clear++; e.cl.push(sc.cloudPct); }
+    }));
+    RT.dates = Object.values(map_).filter(e => e.clear > 0).sort((a, b) => b.date.localeCompare(a.date));
+    RT.dates.forEach(e => e.avgCloud = e.cl.reduce((s, v) => s + v, 0) / e.cl.length);
+    const label = e => `${fmtDate(e.date)}` + (fields.length > 1 ? ` · ${e.clear}/${e.total} peltoa` : '') + ` · pilvi ${Math.round(e.avgCloud)} %`;
+    selDate.innerHTML = ''; selCmpDate.innerHTML = '';
+    RT.dates.forEach(e => { selDate.add(new Option(label(e), e.date)); selCmpDate.add(new Option(label(e), e.date)); });
+    if (!RT.dates.length) {
+      selDate.add(new Option('Ei pilvettömiä päiviä', ''));
+      RT.date = ''; clearView();
+      if (fields.length) setStatus(`Ei pilvettömiä kuvia välillä ${fmtDate(S.start)}–${fmtDate(S.end)} (raja ${S.fieldCloud} %). Pidennä aikaväliä tai nosta pilvisyysrajaa asetuksista.`);
+      return;
+    }
+    if (!RT.dates.some(d => d.date === RT.date)) RT.date = RT.dates[0].date; // oletuksena viimeisin
+    selDate.value = RT.date;
+    if (!RT.dates.some(d => d.date === RT.cmpDate)) RT.cmpDate = (RT.dates[1] || RT.dates[0]).date;
+    selCmpDate.value = RT.cmpDate;
+    refreshView();
+  }
+
+  // ---------- Indeksien lataus ja näyttö ----------
+  async function computeFor(f, date) {
+    const sc = sceneFor(f, date);
+    if (!sc) return { state: 'none' };
+    if (!isClear(sc)) return { state: 'cloudy', cloud: sc.cloudPct, cover: sc.coverPct };
+    const def = C.INDICES[S.index];
+    const scl = await loadBand(f, sc.item, 'scl');
+    const bands = {};
+    await Promise.all(def.bands.map(async b => { bands[b] = await loadBand(f, sc.item, b); }));
+    const bad = new Uint8Array(f.grid.n);
+    for (let k = 0; k < bad.length; k++) bad[k] = C.SCL_BAD.has(scl[k]) ? 1 : 0;
+    const mask = S.mask ? Uint8Array.from(bad, b => b ? 0 : 1) : null;
+    const values = C.computeIndex(S.index, bands, mask);
+    return { state: 'ok', values, bad: S.mask ? bad : null, stats: C.stats(values), cloud: sc.cloudPct, item: sc.item };
+  }
+
+  function clearView() {
+    overlayGroup.clearLayers(); RT.results = {};
+    fields.forEach(f => f.layer && f.layer.setTooltipContent(esc(f.name)));
+    $('legend').style.display = 'none';
+  }
+
+  async function refreshView() {
+    const token = ++RT.viewToken;
+    if (!RT.date || !fields.length) { clearView(); return; }
+    const cmp = RT.compare && RT.cmpDate && RT.cmpDate !== RT.date;
+    setStatus(`Ladataan ${S.index} ${fmtDate(RT.date)}${cmp ? ' ja ' + fmtDate(RT.cmpDate) : ''}…`);
+    setProgress(0);
+    const res = {};
+    await pool(fields.map(f => async () => {
+      try {
+        const a = await computeFor(f, RT.date);
+        const r = { a };
+        if (cmp) {
+          r.b = await computeFor(f, RT.cmpDate);
+          if (a.state === 'ok' && r.b.state === 'ok') {
+            const d = new Float32Array(a.values.length);
+            for (let k = 0; k < d.length; k++) d[k] = a.values[k] - r.b.values[k];
+            r.diff = d; r.diffStats = C.stats(d);
+            if (a.bad || r.b.bad) { r.diffBad = new Uint8Array(d.length); for (let k = 0; k < d.length; k++) r.diffBad[k] = (a.bad && a.bad[k]) || (r.b.bad && r.b.bad[k]) ? 1 : 0; }
+          }
+        }
+        res[f.id] = r;
+      } catch (e) { console.error(e); res[f.id] = { a: { state: 'error', msg: e.message } }; }
+    }), 3, (d, n) => { if (token === RT.viewToken) setProgress(d / n); });
+    if (token !== RT.viewToken) return;
+    setProgress(null);
+    RT.results = res;
+    RT.resultCmp = cmp;
+    renderAll();
+  }
+
+  function rangesFor() {
+    const def = C.INDICES[S.index], cmp = RT.resultCmp;
+    const out = {};
+    const okFields = fields.filter(f => { const r = RT.results[f.id]; return r && (cmp ? r.diffStats : r.a.stats); });
+    if (S.scale === 'fixed') {
+      const rg = cmp ? [-def.diff, def.diff] : def.range;
+      okFields.forEach(f => out[f.id] = rg); out._global = rg;
+    } else if (S.scale === 'common') {
+      let lo = Infinity, hi = -Infinity;
+      okFields.forEach(f => { const st = cmp ? RT.results[f.id].diffStats : RT.results[f.id].a.stats; lo = Math.min(lo, st.p2); hi = Math.max(hi, st.p98); });
+      let rg;
+      if (!okFields.length) rg = def.range;
+      else if (cmp) { const m = Math.max(Math.abs(lo), Math.abs(hi), 0.01); rg = [-m, m]; }
+      else { if (hi - lo < 0.02) { const c = (hi + lo) / 2; lo = c - 0.01; hi = c + 0.01; } rg = [lo, hi]; }
+      okFields.forEach(f => out[f.id] = rg); out._global = rg;
+    } else {
+      okFields.forEach(f => {
+        const st = cmp ? RT.results[f.id].diffStats : RT.results[f.id].a.stats;
+        let lo = st.p2, hi = st.p98;
+        if (cmp) { const m = Math.max(Math.abs(lo), Math.abs(hi), 0.01); lo = -m; hi = m; }
+        else if (hi - lo < 0.02) { const c = (hi + lo) / 2; lo = c - 0.01; hi = c + 0.01; }
+        out[f.id] = [lo, hi];
+      });
+      out._global = null;
+    }
+    return out;
+  }
+
+  function renderAll() {
+    overlayGroup.clearLayers();
+    if (!RT.date) return;
+    const def = C.INDICES[S.index], cmp = RT.resultCmp;
+    const ranges = rangesFor();
+    const cmap = cmp ? 'diff' : def.cmap;
+    let shown = 0, cloudy = 0, none = 0, errors = 0;
+    fields.forEach(f => {
+      const r = RT.results[f.id];
+      if (!r) { f.layer.setTooltipContent(esc(f.name)); return; }
+      let label;
+      if (r.a.state !== 'ok') {
+        if (r.a.state === 'cloudy') { cloudy++; label = `pilvinen (${fmt(r.a.cloud, 0)} %)`; }
+        else if (r.a.state === 'error') { errors++; label = 'latausvirhe'; }
+        else { none++; label = 'ei kuvaa tältä päivältä'; }
+      } else if (cmp && !r.diffStats) {
+        label = r.b && r.b.state === 'cloudy' ? 'vertailupäivä pilvinen' : 'ei vertailukuvaa';
+        none++;
+      } else {
+        const vals = cmp ? r.diff : r.a.values, st = cmp ? r.diffStats : r.a.stats;
+        const bad = cmp ? r.diffBad : r.a.bad;
+        if (st) {
+          const img = C.renderField(f.grid, vals, bad, ranges[f.id], cmap);
+          const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+          cv.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+          L.imageOverlay(cv.toDataURL(), img.bounds, { opacity: Number(S.opacity), pane: 'indexPane', interactive: false }).addTo(overlayGroup);
+          shown++;
+          label = cmp ? `Δ${S.index} ${fmtSigned(st.mean)}` : `${S.index} ${fmt(st.mean)}`;
+        } else { label = 'ei kelvollisia pikseleitä'; }
+      }
+      f.layer.setTooltipContent(`<b>${esc(f.name)}</b><br>${label}`);
+    });
+    renderLegend(ranges._global, cmap, cmp);
+    const parts = [`${fmtDate(RT.date)}${cmp ? ' vs. ' + fmtDate(RT.cmpDate) : ''}: ${shown}/${fields.length} peltoa näytetty`];
+    if (cloudy) parts.push(`${cloudy} pilvinen`);
+    if (none) parts.push(`${none} ilman kuvaa`);
+    if (errors) parts.push(`${errors} virhettä`);
+    setStatus(parts.join(' · ') + '. Napauta peltoa nähdäksesi tiedot.');
+  }
+
+  function renderLegend(range, cmap, cmp) {
+    const lg = $('legend');
+    const title = cmp ? `Muutos Δ${S.index} (${fmtDate(RT.date)} − ${fmtDate(RT.cmpDate)})` : `${S.index} ${fmtDate(RT.date)}`;
+    let lo, hi;
+    if (range) { lo = cmp ? fmtSigned(range[0]) : fmt(range[0]); hi = cmp ? fmtSigned(range[1]) : fmt(range[1]); }
+    else { lo = cmp ? 'lasku' : 'matala'; hi = cmp ? 'nousu' : 'korkea'; }
+    lg.innerHTML = `<div><b>${esc(title)}</b></div><div class="bar" style="background:${C.cssGradient(cmap)}"></div>
+      <div class="lbl"><span>${lo}</span>${cmp ? '<span>0</span>' : ''}<span>${hi}</span></div>
+      ${range ? '' : '<div class="hint" style="margin:2px 0 0">Peltokohtainen skaala: värit = pellon oma vaihteluväli (2–98 %).</div>'}
+      ${S.mask ? '<div class="hint" style="margin:2px 0 0">Harmaa raidoitus = pilvi, varjo tai lumi</div>' : ''}`;
+    lg.style.display = 'block';
+    placeLegend();
+  }
+
+  // ---------- Peltojen tiedot (ponnahdusikkuna) ----------
+  function openFieldPopup(f, latlng) {
+    const r = RT.results[f.id], cmp = RT.resultCmp;
+    const ranges = rangesFor();
+    let rows = `<tr><td>Pinta-ala</td><td>${fmt(f.grid.areaHa, 2)} ha</td></tr>`;
+    if (r && r.a.state === 'ok' && r.a.stats) {
+      const st = r.a.stats;
+      rows += `<tr><td>Päivä</td><td>${fmtDate(RT.date)} (pilvi ${fmt(r.a.cloud, 0)} %)</td></tr>
+        <tr><td>${S.index} keskiarvo</td><td><b>${fmt(st.mean, 3)}</b></td></tr>
+        <tr><td>Mediaani</td><td>${fmt(st.median, 3)}</td></tr>
+        <tr><td>Vaihtelu 2–98 %</td><td>${fmt(st.p2)} … ${fmt(st.p98)}</td></tr>
+        <tr><td>Pikseleitä</td><td>${st.n} / ${f.grid.n} (10 m)</td></tr>`;
+      if (latlng) rows += `<tr><td>Arvo tässä</td><td>${fmt(C.valueAt(f.grid, r.a.values, latlng.lat, latlng.lng), 3)}</td></tr>`;
+      if (cmp && r.b && r.b.state === 'ok' && r.diffStats) {
+        rows += `<tr><td colspan="2"><hr style="margin:4px 0"></td></tr>
+          <tr><td>Vertailu ${fmtDate(RT.cmpDate)}</td><td>${fmt(r.b.stats.mean, 3)}</td></tr>
+          <tr><td>Muutos keskiarvo</td><td><b>${fmtSigned(r.diffStats.mean, 3)}</b></td></tr>
+          <tr><td>Muutos 2–98 %</td><td>${fmtSigned(r.diffStats.p2)} … ${fmtSigned(r.diffStats.p98)}</td></tr>`;
+        if (latlng) rows += `<tr><td>Muutos tässä</td><td>${fmtSigned(C.valueAt(f.grid, r.diff, latlng.lat, latlng.lng), 3)}</td></tr>`;
+      } else if (cmp) {
+        rows += `<tr><td>Vertailu</td><td>${r.b && r.b.state === 'cloudy' ? 'pilvinen' : 'ei kuvaa'}</td></tr>`;
+      }
+      const rg = ranges[f.id];
+      if (rg) rows += `<tr><td>Väriskaala</td><td>${cmp ? fmtSigned(rg[0]) : fmt(rg[0])} … ${cmp ? fmtSigned(rg[1]) : fmt(rg[1])}</td></tr>`;
+    } else if (r && r.a.state === 'cloudy') {
+      rows += `<tr><td>${fmtDate(RT.date)}</td><td>pilvinen (${fmt(r.a.cloud, 0)} %)</td></tr>`;
+    } else if (RT.date) {
+      rows += `<tr><td>${fmtDate(RT.date)}</td><td>ei kuvaa</td></tr>`;
+    }
+    const nClear = (RT.scenes[f.id] || []).filter(isClear).length;
+    rows += `<tr><td>Pilvettömiä päiviä</td><td>${nClear}</td></tr>`;
+    const html = `<div class="pop"><b>${esc(f.name)}</b><table>${rows}</table>
+      <div class="acts"><button type="button" data-act="edit">Muokkaa rajaa</button><button type="button" data-act="rename">Nimeä</button><button type="button" data-act="delete">Poista</button></div></div>`;
+    const pop = L.popup({ maxWidth: 300 }).setLatLng(latlng || f.layer.getBounds().getCenter()).setContent(html).openOn(map);
+    const el = pop.getElement();
+    el.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
+      map.closePopup(); fieldAction(f, b.dataset.act);
+    }));
+  }
+
+  function fieldAction(f, act) {
+    if (act === 'edit') startDraw(f);
+    else if (act === 'rename') {
+      const n = prompt('Pellon nimi', f.name);
+      if (n && n.trim()) { f.name = n.trim(); saveFields(); renderAll(); if (!RT.date) f.layer.setTooltipContent(esc(f.name)); renderFieldList(); }
+    } else if (act === 'delete') {
+      if (!confirm(`Poistetaanko pelto "${f.name}"?`)) return;
+      fieldGroup.removeLayer(f.layer);
+      fields = fields.filter(x => x !== f);
+      delete RT.scenes[f.id]; delete RT.results[f.id];
+      saveFields(); renderFieldList(); buildDates();
+    } else if (act === 'zoom') {
+      map.fitBounds(f.layer.getBounds(), { padding: [40, 40], maxZoom: 17 });
+    }
+  }
+
+  // ---------- Piirto ja muokkaus ----------
+  let draw = null;
+  const vtxIcon = (cls) => L.divIcon({ className: 'vtx' + (cls ? ' ' + cls : ''), iconSize: null });
+  const midIcon = L.divIcon({ className: 'mid', iconSize: null });
+
+  function startDraw(editField) {
+    if (draw) stopDraw();
+    map.closePopup();
+    draw = { pts: editField ? editField.coords.map(c => L.latLng(c[0], c[1])) : [], edit: editField || null, sel: -1, group: L.layerGroup().addTo(map) };
+    if (editField) editField.layer.setStyle({ opacity: 0.3 });
+    $('drawMsg').textContent = editField
+      ? 'Raahaa kulmapisteitä. Uusi piste: raahaa sivun keskellä olevaa katkoviivaympyrää. Poista piste: napauta sitä ja paina Poista valittu piste.'
+      : 'Napauta kartalle pellon kulmapisteet. Pisteitä voi raahata. Napauta ensimmäistä pistettä tai paina Valmis.';
+    $('drawbar').style.display = 'block';
+    $('drawUndo').style.display = editField ? 'none' : '';
+    map.doubleClickZoom.disable();
+    map.on('click', onDrawClick);
+    redrawDraw();
+  }
+  function stopDraw() {
+    if (!draw) return;
+    map.off('click', onDrawClick);
+    map.removeLayer(draw.group);
+    if (draw.edit) draw.edit.layer.setStyle(fieldStyle());
+    draw = null;
+    $('drawbar').style.display = 'none';
+    map.doubleClickZoom.enable();
+  }
+  function onDrawClick(e) {
+    if (!draw || draw.edit) return;
+    draw.pts.push(e.latlng); draw.sel = -1; redrawDraw();
+  }
+  function redrawDraw() {
+    const g = draw.group; g.clearLayers();
+    const pts = draw.pts;
+    const closed = draw.edit || pts.length >= 3;
+    draw.shape = (closed && pts.length >= 3)
+      ? L.polygon(pts, { color: '#e0661b', weight: 3, dashArray: draw.edit ? null : '6 6', fillOpacity: 0.15, interactive: false })
+      : L.polyline(pts, { color: '#e0661b', weight: 3, dashArray: '6 6', interactive: false });
+    draw.shape.addTo(g);
+    pts.forEach((p, i) => {
+      const m = L.marker(p, { icon: vtxIcon((i === 0 && !draw.edit ? 'first' : '') + (i === draw.sel ? ' sel' : '')), draggable: true, autoPan: true }).addTo(g);
+      m.on('drag', ev => { pts[i] = ev.target.getLatLng(); draw.shape.setLatLngs(pts); });
+      m.on('dragend', () => redrawDraw());
+      m.on('click', () => {
+        if (i === 0 && !draw.edit && pts.length >= 3) { finishDraw(); return; }
+        draw.sel = draw.sel === i ? -1 : i; redrawDraw();
+      });
+    });
+    if (closed && pts.length >= 3) {
+      pts.forEach((p, i) => {
+        const q = pts[(i + 1) % pts.length];
+        const mid = L.latLng((p.lat + q.lat) / 2, (p.lng + q.lng) / 2);
+        const mm = L.marker(mid, { icon: midIcon, draggable: true }).addTo(g);
+        let inserted = false;
+        mm.on('dragstart', () => { pts.splice(i + 1, 0, mm.getLatLng()); inserted = true; });
+        mm.on('drag', ev => { if (inserted) { pts[i + 1] = ev.target.getLatLng(); draw.shape.setLatLngs(pts); } });
+        mm.on('dragend', () => redrawDraw());
+        mm.on('click', () => { pts.splice(i + 1, 0, mid); redrawDraw(); });
+      });
+    }
+    $('drawDelVtx').disabled = draw.sel < 0 || pts.length <= 3;
+    $('drawDone').disabled = pts.length < 3;
+  }
+  function finishDraw() {
+    if (!draw || draw.pts.length < 3) return;
+    const coords = draw.pts.map(p => [+p.lat.toFixed(7), +p.lng.toFixed(7)]);
+    const ed = draw.edit;
+    stopDraw();
+    if (ed) {
+      ed.coords = coords; prepField(ed); ed.layer.setLatLngs(coords);
+      delete RT.scenes[ed.id]; saveFields(); renderFieldList(); searchFields([ed]);
+    } else {
+      const name = (prompt('Pellon nimi', 'Pelto ' + (fields.length + 1)) || '').trim() || ('Pelto ' + (fields.length + 1));
+      const f = prepField({ id: 'f' + Date.now().toString(36), name, coords });
+      fields.push(f); addFieldLayer(f); saveFields(); renderFieldList();
+      searchFields([f]);
+    }
+  }
+  $('btnDraw').addEventListener('click', () => startDraw(null));
+  $('drawUndo').addEventListener('click', () => { if (draw && !draw.edit) { draw.pts.pop(); draw.sel = -1; redrawDraw(); } });
+  $('drawDelVtx').addEventListener('click', () => { if (draw && draw.sel >= 0 && draw.pts.length > 3) { draw.pts.splice(draw.sel, 1); draw.sel = -1; redrawDraw(); } });
+  $('drawDone').addEventListener('click', finishDraw);
+  $('drawCancel').addEventListener('click', stopDraw);
+
+  // ---------- Peltolista, vienti ja tuonti ----------
+  function renderFieldList() {
+    const ul = $('fieldList');
+    if (!fields.length) { ul.innerHTML = '<li>Ei peltoja. Piirrä pelto kartalle tai tuo GeoJSON.</li>'; return; }
+    ul.innerHTML = fields.map(f => {
+      const r = RT.results[f.id];
+      const v = r && r.a.stats ? ` · ${S.index} ${fmt(r.a.stats.mean)}` : '';
+      return `<li data-id="${esc(f.id)}"><b>${esc(f.name)}</b> <span class="hint">${fmt(f.grid.areaHa, 2)} ha${v}</span>
+        <div class="acts"><button class="btn" type="button" data-act="zoom">🔍 Näytä</button><button class="btn" type="button" data-act="edit">✏️ Muokkaa</button>
+        <button class="btn" type="button" data-act="rename">Nimeä</button><button class="btn danger" type="button" data-act="delete">Poista</button></div></li>`;
+    }).join('');
+  }
+  $('fieldList').addEventListener('click', e => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    const f = fields.find(x => x.id === b.closest('li').dataset.id); if (!f) return;
+    if (b.dataset.act === 'zoom' || b.dataset.act === 'edit') $('dlgFields').close();
+    fieldAction(f, b.dataset.act);
+  });
+  $('btnFields').addEventListener('click', () => { renderFieldList(); $('dlgFields').showModal(); });
+
+  $('btnExport').addEventListener('click', () => {
+    const fc = { type: 'FeatureCollection', features: fields.map(f => {
+      const ring = f.coords.map(c => [c[1], c[0]]); ring.push(ring[0]);
+      return { type: 'Feature', properties: { name: f.name, id: f.id }, geometry: { type: 'Polygon', coordinates: [ring] } };
+    }) };
+    const blob = new Blob([JSON.stringify(fc, null, 1)], { type: 'application/geo+json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'pellot.geojson';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  });
+  $('fileImport').addEventListener('change', async e => {
+    const file = e.target.files[0]; e.target.value = '';
+    if (!file) return;
+    try {
+      const gj = JSON.parse(await file.text());
+      const feats = gj.type === 'FeatureCollection' ? gj.features : gj.type === 'Feature' ? [gj] : [{ type: 'Feature', properties: {}, geometry: gj }];
+      const crsName = gj.crs && gj.crs.properties && gj.crs.properties.name || '';
+      const added = [];
+      feats.forEach((ft, n) => {
+        const g = ft.geometry; if (!g) return;
+        const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+        polys.forEach((poly, pi) => {
+          let ring = poly[0].slice();
+          if (ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
+          if (ring.length < 3) return;
+          const projected = Math.abs(ring[0][0]) > 180 || /3067/.test(crsName);
+          const coords = ring.map(p => projected ? C.utm2ll(p[0], p[1], 35, false) : [p[1], p[0]]).map(c => [+c[0].toFixed(7), +c[1].toFixed(7)]);
+          const pr = ft.properties || {};
+          const base = pr.name || pr.nimi || pr.NIMI || pr.PERUSLOHKOTUNNUS || pr.peruslohkotunnus || ('Tuotu ' + (fields.length + added.length + 1));
+          const f = prepField({ id: 'f' + Date.now().toString(36) + n + '_' + pi, name: String(base) + (polys.length > 1 ? ` (${pi + 1})` : ''), coords });
+          added.push(f);
+        });
+      });
+      if (!added.length) { alert('Tiedostosta ei löytynyt polygoneja.'); return; }
+      added.forEach(f => { fields.push(f); addFieldLayer(f); });
+      saveFields(); renderFieldList();
+      map.fitBounds(fieldGroup.getBounds(), { padding: [30, 30], maxZoom: 16 });
+      searchFields(added);
+    } catch (err) { alert('Tuonti epäonnistui: ' + err.message); }
+  });
+
+  // ---------- Asetukset ----------
+  function fillSettings() {
+    $('setStart').value = S.start; $('setEnd').value = S.end;
+    $('setFieldCloud').value = S.fieldCloud; $('setSceneCloud').value = S.sceneCloud;
+    $('setEndToday').checked = !!S.endToday;
+    $('setMask').checked = !!S.mask; $('setOpacity').value = S.opacity; $('setCollection').value = S.collection;
+    $('setMsg').textContent = '';
+  }
+  $('btnSettings').addEventListener('click', () => { fillSettings(); $('dlgSettings').showModal(); });
+  $('setOpacity').addEventListener('input', e => {
+    S.opacity = Number(e.target.value); saveSettings();
+    overlayGroup.eachLayer(l => l.setOpacity && l.setOpacity(S.opacity));
+  });
+  $('setApply').addEventListener('click', () => {
+    const clamp = (v, a, b, d) => { v = Number(v); return Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : d; };
+    const n = {
+      start: $('setStart').value || S.start, end: $('setEnd').value || S.end,
+      fieldCloud: clamp($('setFieldCloud').value, 0, 100, 10), sceneCloud: clamp($('setSceneCloud').value, 0, 100, 90),
+      mask: $('setMask').checked, collection: $('setCollection').value, endToday: $('setEndToday').checked
+    };
+    if (n.start > n.end) { $('setMsg').textContent = 'Alkupäivä on loppupäivän jälkeen – korjaa päivämäärät.'; return; }
+    const needSearch = n.start !== S.start || n.end !== S.end || n.sceneCloud !== S.sceneCloud || n.collection !== S.collection;
+    const needDates = n.fieldCloud !== S.fieldCloud;
+    const needView = n.mask !== S.mask;
+    Object.assign(S, n); saveSettings();
+    fillSettings();
+    $('setMsg').textContent = 'Asetukset tallennettu.' + (needSearch ? ' Kuvat haetaan uudelleen.' : '');
+    if (needSearch) { RT.scenes = {}; bandCache.clear(); searchFields(fields.slice()); }
+    else if (needDates) buildDates();
+    else if (needView) refreshView();
+  });
+  $('setClearCache').addEventListener('click', () => {
+    cloudCache = {}; saveCloud(); bandCache.clear(); imgCache.clear();
+    $('setMsg').textContent = 'Välimuisti tyhjennetty. Paina ⟳ Hae kuvat hakeaksesi uudelleen.';
+  });
+  document.querySelectorAll('dialog [data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
+
+  // ---------- Muut painikkeet ----------
+  // Liukuva aikaväli: siirretään loppupäivä tähän päivään ja säilytetään välin pituus
+  function slideWindow() {
+    if (!S.endToday) return;
+    const t = isoDay(new Date());
+    if (S.end >= t) return;
+    const span = Math.round((new Date(S.end) - new Date(S.start)) / 864e5);
+    S.end = t; S.start = isoDay(new Date(Date.now() - span * 864e5)); saveSettings();
+  }
+  $('btnRefresh').addEventListener('click', () => {
+    if (!fields.length) { setStatus('Piirrä ensin pelto.'); return; }
+    slideWindow();
+    RT.scenes = {}; searchFields(fields.slice());
+  });
+  let locLayer = null;
+  $('btnLocate').addEventListener('click', () => map.locate({ setView: true, maxZoom: 16, enableHighAccuracy: true }));
+  map.on('locationfound', e => { if (locLayer) map.removeLayer(locLayer); locLayer = L.circleMarker(e.latlng, { radius: 8, color: '#fff', fillColor: '#1a73e8', fillOpacity: 1, weight: 3 }).addTo(map); });
+  map.on('locationerror', e => setStatus('Sijaintia ei saatu: ' + e.message));
+
+  // ---------- Käynnistys ----------
+  if (fields.length) { slideWindow(); searchFields(fields.slice()); }
+  placeLegend();
+
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
+  }
+})();
