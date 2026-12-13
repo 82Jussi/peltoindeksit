@@ -133,7 +133,7 @@
   Object.entries(C.INDICES).forEach(([k, d]) => selIndex.add(new Option(d.name, k)));
   selIndex.value = S.index; selScale.value = S.scale;
 
-  function setStatus(msg) { $('status').textContent = msg; }
+  function setStatus(msg) { $('status').textContent = msg; if (typeof updateSummary === 'function') updateSummary(); }
   function setProgress(frac) {
     const p = $('progress');
     if (frac === null) { p.style.display = 'none'; return; }
@@ -144,7 +144,53 @@
     $('legend').style.bottom = (ph + 20) + 'px';
   }
   new ResizeObserver(placeLegend).observe($('panel'));
-  $('panelHandle').addEventListener('click', () => { $('panel').classList.toggle('collapsed'); setTimeout(placeLegend, 0); });
+
+  /* ---------- Ohjauspaneelin pienennys ----------
+     Kahvasta: pyyhkäisy alas pienentää, pyyhkäisy ylös avaa, napautus (tai Enter) vaihtaa tilaa.
+     Pienennettynä näkyy vain kahva ja yhteenveto (indeksi ja päivä). Tila muistetaan. */
+  const panel = $('panel'), handle = $('panelHandle');
+  function updateSummary() {
+    const d = RT.date ? fmtDate(RT.date) : '–';
+    const cmp = RT.compare && RT.cmpDate && RT.cmpDate !== RT.date ? ` vs. ${fmtDate(RT.cmpDate)}` : '';
+    $('panelSummary').textContent = `▲ ${S.index} · ${d}${cmp}`;
+  }
+  function setCollapsed(c) {
+    panel.classList.toggle('collapsed', c);
+    handle.setAttribute('aria-expanded', String(!c));
+    handle.setAttribute('aria-label', c ? 'Avaa ohjauspaneeli' : 'Pienennä ohjauspaneeli');
+    S.panelCollapsed = c; saveSettings();
+    updateSummary();
+    requestAnimationFrame(placeLegend);
+  }
+  let drag = null, suppressClick = false;
+  handle.addEventListener('pointerdown', e => {
+    if (e.button !== undefined && e.button !== 0) return;
+    drag = { y: e.clientY, dy: 0, id: e.pointerId };
+    try { handle.setPointerCapture(e.pointerId); } catch (err) { /* ohitetaan */ }
+  });
+  handle.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag.dy = e.clientY - drag.y;
+    const collapsed = panel.classList.contains('collapsed');
+    // seuraa sormea vain sallittuun suuntaan
+    const dy = collapsed ? Math.max(-80, Math.min(0, drag.dy)) : Math.max(0, Math.min(200, drag.dy));
+    if (Math.abs(drag.dy) > 4) { panel.classList.add('dragging'); panel.style.setProperty('--dy', dy + 'px'); }
+  });
+  const endDrag = e => {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    const dy = drag.dy; drag = null;
+    panel.classList.remove('dragging'); panel.style.removeProperty('--dy');
+    const collapsed = panel.classList.contains('collapsed');
+    if (Math.abs(dy) > 6) {
+      suppressClick = true; setTimeout(() => { suppressClick = false; }, 150);
+      if (!collapsed && dy > 30) setCollapsed(true);
+      else if (collapsed && dy < -20) setCollapsed(false);
+    }
+  };
+  handle.addEventListener('pointerup', endDrag);
+  handle.addEventListener('pointercancel', endDrag);
+  handle.addEventListener('click', () => { if (suppressClick) return; setCollapsed(!panel.classList.contains('collapsed')); });
+  if (S.panelCollapsed) setCollapsed(true); else updateSummary();
 
   selIndex.addEventListener('change', () => { S.index = selIndex.value; saveSettings(); refreshView(); });
   selScale.addEventListener('change', () => { S.scale = selScale.value; saveSettings(); renderAll(); });
@@ -906,6 +952,11 @@
     cloudCache = {}; saveCloud(); bandCache.clear(); imgCache.clear();
     $('setMsg').textContent = 'Välimuisti tyhjennetty. Paina ⟳ Hae kuvat hakeaksesi uudelleen.';
   });
+  // Ohjeet (?-painike asetuksissa). Avautuu asetusten päälle; sulkeminen palaa asetuksiin.
+  $('btnHelp').addEventListener('click', () => { $('dlgHelp').showModal(); $('dlgHelp').querySelector('.dbody').scrollTop = 0; });
+  $('dlgHelp').querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => {
+    const t = $(b.dataset.goto); if (t) t.closest('.card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
   document.querySelectorAll('dialog [data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
 
   // ---------- Muut painikkeet ----------

@@ -40,9 +40,19 @@
   #drawbar .row { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
   #panel { position:absolute; z-index:1000; left:10px; right:10px; bottom:calc(10px + env(safe-area-inset-bottom)); background:var(--bg); color:var(--fg); border-radius:10px;
     box-shadow:0 2px 4px rgba(0,0,0,.15), 0 2px 12px rgba(0,0,0,.2); padding:6px 12px 10px; max-width:760px; margin:0 auto; }
-  #panelHandle { width:100%; border:0; background:none; padding:2px 0 6px; cursor:pointer; color:var(--mut); }
-  #panelHandle span { display:block; width:44px; height:5px; border-radius:3px; background:var(--line); margin:0 auto; }
+  #panel { transition: max-width .2s ease; }
+  #panel.dragging { transition:none; }
+  /* Kahva: iso kosketusalue, raahaus ylös/alas, napautus vaihtaa tilaa */
+  #panelHandle { display:block; width:100%; border:0; background:none; padding:6px 0 8px; margin:-6px 0 0; cursor:grab; color:var(--mut);
+    touch-action:none; user-select:none; -webkit-user-select:none; font:inherit; }
+  #panelHandle:focus-visible { outline:2px solid var(--g); border-radius:8px; }
+  #panelHandle .bar { display:block; width:48px; height:6px; border-radius:3px; background:#bbb; margin:0 auto; }
+  #panelHandle .sum { display:none; font-size:13px; color:var(--fg); margin-top:5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #panel.collapsed { left:50%; right:auto; transform:translateX(-50%); width:auto; max-width:calc(100% - 20px); padding:6px 16px 6px; border-radius:14px; }
   #panel.collapsed .pbody { display:none; }
+  #panel.collapsed #panelHandle .sum { display:block; }
+  #panel.collapsed.dragging { transform:translateX(-50%) translateY(var(--dy, 0px)); }
+  #panel:not(.collapsed).dragging { transform:translateY(var(--dy, 0px)); }
   .prow { display:flex; gap:8px; flex-wrap:wrap; align-items:end; margin-bottom:8px; }
   .prow label { display:flex; flex-direction:column; font-size:13px; font-weight:600; color:var(--fg); gap:2px; flex:1 1 140px; min-width:0; }
   .prow select, .prow input[type=text], .prow input[type=number] { width:100%; padding:6px; font-size:16px; font-weight:normal; border-radius:6px; border:1px solid #ccc; background:var(--bg); color:var(--fg); min-height:38px; }
@@ -62,6 +72,19 @@
   dialog::backdrop { background:rgba(0,0,0,.4); }
   .dhead { display:flex; justify-content:space-between; align-items:center; padding:10px 12px; position:sticky; top:0; background:var(--g); color:#fff; z-index:1; }
   .dhead h2 { font-size:19px; margin:0; }
+  .dbtns { display:flex; gap:6px; }
+  .btn.help { font-weight:bold; font-size:18px; min-width:40px; }
+  .help-body h3 { font-size:16px; color:var(--g); margin:16px 0 6px; }
+  .help-body h3:first-child { margin-top:4px; }
+  .help-body .card { scroll-margin-top:70px; }
+  .help-body p, .help-body li { font-size:14px; line-height:1.45; margin:4px 0; }
+  .help-body ul, .help-body ol { padding-left:20px; margin:4px 0; }
+  .help-body .card { background:var(--bg); border-radius:10px; padding:8px 12px; box-shadow:0 2px 4px rgba(0,0,0,.15); margin-bottom:10px; }
+  .help-body table { border-collapse:collapse; font-size:13px; width:100%; }
+  .help-body td { padding:3px 6px 3px 0; vertical-align:top; border-bottom:1px solid var(--line); }
+  .help-body td:first-child { font-weight:bold; white-space:nowrap; }
+  .help-toc { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:6px; }
+  .help-toc button { font-size:13px; min-height:32px; padding:4px 10px; box-shadow:none; }
   .dhead .btn { background:rgba(255,255,255,.15); color:#fff; border-color:rgba(255,255,255,.55); box-shadow:none; }
   .dbody { padding:12px 14px; overflow:auto; }
   .dbody .prow label { flex:1 1 200px; }
@@ -112,8 +135,9 @@
 <div id="legend" aria-live="polite"></div>
 
 <div id="panel">
-  <button id="panelHandle" type="button" aria-label="Näytä tai piilota ohjauspaneeli"><span></span></button>
-  <div class="pbody">
+  <button id="panelHandle" type="button" aria-expanded="true" aria-controls="panelBody" aria-label="Pienennä ohjauspaneeli" title="Pyyhkäise alas pienentääksesi, ylös avataksesi">
+    <span class="bar"></span><span class="sum" id="panelSummary"></span></button>
+  <div class="pbody" id="panelBody">
     <div class="prow">
       <label>Indeksi<select id="selIndex"></select></label>
       <label>Päivä<select id="selDate"><option value="">–</option></select></label>
@@ -136,7 +160,7 @@
 </main>
 
 <dialog id="dlgSettings">
-  <div class="dhead"><h2>Asetukset</h2><button class="btn" type="button" data-close>✕</button></div>
+  <div class="dhead"><h2>Asetukset</h2><span class="dbtns"><button class="btn help" type="button" id="btnHelp" aria-label="Ohjeet" title="Ohjeet">?</button><button class="btn" type="button" data-close aria-label="Sulje">✕</button></span></div>
   <div class="dbody">
     <div class="prow">
       <label>Alkupäivä (pp.kk.vvvv)
@@ -190,6 +214,117 @@
     <p class="hint">Vienti tallentaa pellot Shapefile-muodossa ZIP-pakettina (pellot_shp.zip: .shp, .shx, .dbf, .prj) ETRS-TM35FIN-koordinaatistossa, jonka avaavat esim. QGIS ja maatilaohjelmat.</p>
     <p class="hint"><b>Tuonti:</b> valitse ZIP-paketti tai pelkkä .shp-tiedosto (tai useampi osa kerralla). Jos samannimisiä .dbf- tai .prj-tiedostoja puuttuu, ohjelma pyytää valitsemaan kansion ja hakee ne sieltä. ZIP-paketin sisällä tiedostot voivat olla alikansioissa. Tuetut koordinaatistot: WGS84, ETRS89, ETRS-TM35FIN, UTM, ETRS-GK ja Web Mercator; ilman .prj-tiedostoa koordinaatisto päätellään. Pellon nimeksi otetaan sarake NIMI, NAME tai peruslohkotunnus, muuten tiedoston nimi. Lohkojen reiät tuodaan saarekkeina.</p>
     <p class="hint"><b>Saarekkeet</b> (🏝 Lisää saareke) ovat pellon sisäisiä alueita, esim. kivikko, lato tai märkä painanne. Ne eivät ole mukana indeksin keskiarvossa, väriskaalan laskennassa eikä pinta-alassa. Saareketta napauttamalla sitä voi muokata tai sen voi poistaa.</p>
+  </div>
+</dialog>
+
+<dialog id="dlgHelp">
+  <div class="dhead"><h2>Ohjeet</h2><button class="btn" type="button" data-close aria-label="Sulje ohjeet">✕</button></div>
+  <div class="dbody help-body">
+    <div class="help-toc" aria-label="Ohjeen osiot">
+      <button class="btn" type="button" data-goto="h-alku">Aloitus</button>
+      <button class="btn" type="button" data-goto="h-pellot">Pellot</button>
+      <button class="btn" type="button" data-goto="h-saar">Saarekkeet</button>
+      <button class="btn" type="button" data-goto="h-ind">Indeksit</button>
+      <button class="btn" type="button" data-goto="h-skaala">Väriskaala</button>
+      <button class="btn" type="button" data-goto="h-vert">Vertailu</button>
+      <button class="btn" type="button" data-goto="h-shp">Tuonti ja vienti</button>
+      <button class="btn" type="button" data-goto="h-aset">Asetukset</button>
+      <button class="btn" type="button" data-goto="h-vink">Vinkit</button>
+    </div>
+
+    <div class="card">
+      <h3 id="h-alku">Aloitus</h3>
+      <ol>
+        <li>Paina <b>✏️ Piirrä pelto</b> ja napauta kartalle pellon kulmapisteet. Lopuksi paina <b>Valmis</b> tai napauta ensimmäistä pistettä.</li>
+        <li>Anna pellolle nimi. Ohjelma hakee kuvat ja laskee pellon pilvisyyden jokaiselle kuvauspäivälle.</li>
+        <li>Pelto väritetään valitulla indeksillä. Oletuksena näytetään viimeisin pilvetön päivä.</li>
+        <li>Napauta peltoa, niin näet keskiarvon, mediaanin, vaihteluvälin ja arvon napautetussa kohdassa.</li>
+      </ol>
+      <p>Kuvat ovat Sentinel-2-satelliitista, ja niiden tarkkuus on 10 m (punareuna- ja SWIR-kaistat 20 m). Samasta paikasta saadaan kuva 2–5 päivän välein, jos taivas on pilvetön.</p>
+    </div>
+
+    <div class="card">
+      <h3 id="h-pellot">Pellot</h3>
+      <ul>
+        <li><b>🌾 Pellot</b> avaa listan, josta pellon voi näyttää kartalla, muokata, nimetä uudelleen tai poistaa.</li>
+        <li><b>Rajan muokkaus:</b> raahaa kulmapisteitä. Uuden pisteen saat raahaamalla sivun keskellä olevaa katkoviivaympyrää. Pisteen voi poistaa napauttamalla sitä ja painamalla <b>Poista valittu piste</b>.</li>
+        <li><b>⟳ Hae kuvat</b> hakee uudet kuvat. <b>📍</b> näyttää oman sijaintisi.</li>
+        <li>Pellot tallentuvat tämän laitteen selaimen muistiin. Siirrä ne toiselle laitteelle Shapefile-viennillä ja -tuonnilla.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h3 id="h-saar">Saarekkeet</h3>
+      <p>Saareke on pellon sisäinen alue, jota ei haluta mukaan laskentaan, esim. kivikko, lato, ojan levennys tai märkä painanne.</p>
+      <ul>
+        <li>Napauta peltoa ja valitse <b>Lisää saareke</b>, tai valitse Pellot-listasta <b>🏝 Lisää saareke</b>. Piirrä alue pellon sisälle.</li>
+        <li>Saareke näkyy oranssina katkoviivana. Sitä napauttamalla voit muokata tai poistaa sen.</li>
+        <li>Saarekkeen alue ei ole mukana keskiarvossa, väriskaalassa eikä pinta-alassa. Muutos ei vaadi uutta kuvahakua.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h3 id="h-ind">Indeksit</h3>
+      <table>
+        <tr><td>NDVI</td><td>Yleisin kasvillisuusindeksi, kertoo kasvuston määrästä ja vihreydestä. Paljas maa noin 0,1–0,2, rehevä kasvusto 0,7–0,9. Tasaantuu tiheässä kasvustossa.</td></tr>
+        <tr><td>NDRE</td><td>Punareunaindeksi, joka erottelee eroja tiheässäkin kasvustossa paremmin kuin NDVI. Sopii kasvukauden loppupuolelle ja typpitilan arviointiin.</td></tr>
+        <tr><td>GNDVI</td><td>Vihreän kaistan NDVI, joka reagoi lehtivihreän määrään.</td></tr>
+        <tr><td>EVI</td><td>Tehostettu kasvillisuusindeksi, joka kyllästyy tiheässä kasvustossa NDVI:tä vähemmän.</td></tr>
+        <tr><td>SAVI</td><td>Maaperäkorjattu indeksi, jota kannattaa käyttää alkukesällä, kun kasvusto on harvaa ja maata näkyy.</td></tr>
+        <tr><td>NDMI</td><td>Kasvuston kosteus. Kuivuusstressi näkyy laskuna.</td></tr>
+        <tr><td>NDWI</td><td>Vesi ja märkyys. Avovesi on positiivinen, kasvillisuus negatiivinen.</td></tr>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3 id="h-skaala">Väriskaala</h3>
+      <table>
+        <tr><td>Kiinteä</td><td>Sama skaala kaikille pelloille ja päiville. Värit ovat vertailukelpoisia peltojen ja päivien välillä.</td></tr>
+        <tr><td>Kaikki pellot samalla</td><td>Skaala venytetään valitun päivän arvoihin, mutta se on kaikille pelloille sama. Näyttää erot peltojen välillä selvemmin.</td></tr>
+        <tr><td>Peltokohtainen</td><td>Jokaisella pellolla on oma skaala (pellon arvojen 2–98 %). Näyttää erot pellon sisällä selvimmin, mutta värejä ei voi verrata peltojen välillä.</td></tr>
+      </table>
+      <p>Harmaa raidoitus tarkoittaa pilveä, pilven varjoa tai lunta. Nämä pikselit eivät ole mukana laskennassa.</p>
+    </div>
+
+    <div class="card">
+      <h3 id="h-vert">Vertailu toiseen päivään</h3>
+      <p>Valitse <b>Vertaa</b> ja verrattava päivä. Kartta näyttää muutoksen eli valitun päivän arvon miinus verrattavan päivän arvon. Vihreä tarkoittaa nousua, punainen laskua ja valkoinen sitä, ettei muutosta ole. Ponnahdusikkunassa näkyy keskimääräinen muutos ja muutos napautetussa kohdassa.</p>
+    </div>
+
+    <div class="card">
+      <h3 id="h-shp">Tuonti ja vienti (Shapefile)</h3>
+      <ul>
+        <li><b>⬇ Vie Shapefile</b> (Pellot-ikkunassa) tallentaa pellot tiedostoon <i>pellot_shp.zip</i> ETRS-TM35FIN-koordinaatistossa. Saarekkeet tallentuvat reikinä.</li>
+        <li><b>⬆ Tuo Shapefile:</b> valitse ZIP-paketti, pelkkä .shp-tiedosto tai useampi osa kerralla. Jos .dbf- tai .prj-tiedosto puuttuu, ohjelma pyytää valitsemaan kansion ja hakee ne sieltä.</li>
+        <li>Puhelimessa kansion valinta ei yleensä toimi. Valitse silloin kaikki osat kerralla tai käytä ZIP-tiedostoa.</li>
+        <li>Tuetut koordinaatistot: WGS84, ETRS89, ETRS-TM35FIN, UTM, ETRS-GK ja Web Mercator. KKJ/YKJ ei ole tuettu.</li>
+        <li>Pellon nimeksi otetaan sarake NIMI, NAME tai peruslohkotunnus, muuten tiedoston nimi.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h3 id="h-aset">Asetukset</h3>
+      <table>
+        <tr><td>Alku- ja loppupäivä</td><td>Aikaväli, jolta kuvat haetaan (pp.kk.vvvv). Oletuksena 12 kuukautta.</td></tr>
+        <tr><td>Aikaväli liukuu</td><td>Loppupäivä siirtyy aina tähän päivään, ja välin pituus säilyy.</td></tr>
+        <tr><td>Pellon pilvisyysraja</td><td>Päivä näytetään, jos pilveä, varjoa tai lunta on pellon alueella enintään tämän verran. Nosta rajaa, jos päiviä on liian vähän.</td></tr>
+        <tr><td>Koko kuvan pilvisyysraja</td><td>Esisuodatin koko 100 × 100 km kuvalle. Pidä raja korkeana (esim. 90), ettei pellon kohdalta selkeitä päiviä karsiudu.</td></tr>
+        <tr><td>Peitä pilviset pikselit</td><td>Pilviset pikselit näytetään harmaina ja jätetään laskennasta pois.</td></tr>
+        <tr><td>Peittävyys</td><td>Värikerroksen läpinäkyvyys ilmakuvan päällä.</td></tr>
+        <tr><td>Tyhjennä välimuisti</td><td>Poistaa tallennetut pilvisyystulokset, jolloin seuraava haku laskee ne uudelleen.</td></tr>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3 id="h-vink">Vinkit</h3>
+      <ul>
+        <li>Ensimmäinen haku vuoden ajalta voi kestää hetken. Tulokset jäävät muistiin, joten seuraavat käynnistykset ovat nopeita.</li>
+        <li>Talvella Suomesta saadaan vähän käyttökelpoisia kuvia. Kasvukauden kuvat löytyvät touko–syyskuulta.</li>
+        <li>Pellon reunan pikselit voivat sisältää tietä, ojaa tai metsää. Siksi keskiarvo lasketaan vain pikseleistä, joiden keskipiste on pellolla.</li>
+        <li>Puhelimessa sovelluksen voi asentaa aloitusnäytölle: Android-Chromessa valitse ⋮ → Asenna sovellus, iPhonen Safarissa Jaa → Lisää Koti-valikkoon.</li>
+      </ul>
+      <p class="hint">Data: Copernicus Sentinel-2 (ESA), haku Earth Search -palvelusta (Element 84, AWS).</p>
+    </div>
   </div>
 </dialog>
 
