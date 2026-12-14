@@ -198,7 +198,17 @@
   handle.addEventListener('click', () => { if (suppressClick) return; setCollapsed(!panel.classList.contains('collapsed')); });
   if (S.panelCollapsed) setCollapsed(true); else updateSummary();
 
-  selIndex.addEventListener('change', () => { S.index = selIndex.value; saveSettings(); refreshView(); });
+  /* Väriskaalan valikkotekstit valitun indeksin mukaan:
+     kiinteä = indeksin tyypillinen alue (sama kaikille päiville), venytetty = valitun päivän arvot. */
+  function updateScaleLabels() {
+    const d = C.INDICES[S.index];
+    const n = v => String(v).replace('.', ',');
+    selScale.options[0].text = `Kiinteä ${n(d.range[0])}…${n(d.range[1])} (vertailukelpoinen päivien välillä)`;
+    selScale.options[1].text = 'Venytetty päivän arvoihin (sama kaikille pelloille)';
+    selScale.options[2].text = 'Peltokohtainen (erot pellon sisällä)';
+  }
+  updateScaleLabels();
+  selIndex.addEventListener('change', () => { S.index = selIndex.value; saveSettings(); updateScaleLabels(); refreshView(); });
   selScale.addEventListener('change', () => { S.scale = selScale.value; saveSettings(); renderAll(); });
   selDate.addEventListener('change', () => { if (!selDate.value) return; RT.date = selDate.value; map.closePopup(); refreshView(); });
   selCmpDate.addEventListener('change', () => { if (!selCmpDate.value) return; RT.cmpDate = selCmpDate.value; map.closePopup(); refreshView(); });
@@ -635,38 +645,21 @@
   }
 
   // ---------- Peltojen tiedot (ponnahdusikkuna) ----------
+  /* Pellon ponnahdusikkuna: pinta-ala, indeksin keskiarvo ja vaihteluväli (2–98 %).
+     Vertailutilassa keskiarvo ja vaihteluväli ovat muutoksen arvoja. Päivä näkyy pellon
+     karttatekstissä, joten sitä ei toisteta tässä. */
   function openFieldPopup(f, latlng) {
     const r = RT.results[f.id], cmp = RT.resultCmp;
-    const ranges = rangesFor();
     let rows = `<tr><td>Pinta-ala</td><td>${fmt(f.grid.areaHa, 2)} ha</td></tr>`;
-    if (f.holes && f.holes.length) rows += `<tr><td>Saarekkeet</td><td>${f.holes.length} kpl, ${fmt(f.grid.holeAreaHa, 2)} ha (ei laskennassa)</td></tr>`;
-    if (r && r.a.state === 'ok' && r.a.stats) {
-      const st = r.a.stats;
-      rows += `<tr><td>Päivä</td><td>${fmtDate(r.a.date)} (pilvi ${fmt(r.a.cloud, 0)} %)</td></tr>
-        <tr><td>${S.index} keskiarvo</td><td><b>${fmt(st.mean, 3)}</b></td></tr>
-        <tr><td>Mediaani</td><td>${fmt(st.median, 3)}</td></tr>
-        <tr><td>Vaihtelu 2–98 %</td><td>${fmt(st.p2)} … ${fmt(st.p98)}</td></tr>
-        <tr><td>Pikseleitä</td><td>${st.n} / ${f.grid.nInner} (10 m)</td></tr>`;
-      if (latlng) rows += `<tr><td>Arvo tässä</td><td>${fmt(C.valueAt(f.grid, r.a.values, latlng.lat, latlng.lng), 3)}</td></tr>`;
-      if (cmp && r.b && r.b.state === 'ok' && r.diffStats) {
-        rows += `<tr><td colspan="2"><hr style="margin:4px 0"></td></tr>
-          <tr><td>Vertailu ${fmtDate(r.b.date)}</td><td>${fmt(r.b.stats.mean, 3)}</td></tr>
-          <tr><td>Muutos keskiarvo</td><td><b>${fmtSigned(r.diffStats.mean, 3)}</b></td></tr>
-          <tr><td>Muutos 2–98 %</td><td>${fmtSigned(r.diffStats.p2)} … ${fmtSigned(r.diffStats.p98)}</td></tr>`;
-        if (latlng) rows += `<tr><td>Muutos tässä</td><td>${fmtSigned(C.valueAt(f.grid, r.diff, latlng.lat, latlng.lng), 3)}</td></tr>`;
-      } else if (cmp) {
-        rows += `<tr><td>Vertailu</td><td>${r.b && r.b.state === 'same' ? 'ei aiempaa pilvetöntä kuvaa' : 'ei kuvaa'}</td></tr>`;
-      }
-      const rg = ranges[f.id];
-      if (rg) rows += `<tr><td>Väriskaala</td><td>${cmp ? fmtSigned(rg[0]) : fmt(rg[0])} … ${cmp ? fmtSigned(rg[1]) : fmt(rg[1])}</td></tr>`;
-    } else if (RT.date) {
-      rows += `<tr><td>Päivä</td><td>ei pilvetöntä kuvaa ≤ ${fmtDate(RT.date)}</td></tr>`;
+    if (r && cmp && r.diffStats) {
+      rows += `<tr><td>Δ${S.index} keskiarvo</td><td><b>${fmtSigned(r.diffStats.mean)}</b></td></tr>
+        <tr><td>Vaihteluväli</td><td>${fmtSigned(r.diffStats.p2)} … ${fmtSigned(r.diffStats.p98)}</td></tr>`;
+    } else if (r && r.a.state === 'ok' && r.a.stats) {
+      rows += `<tr><td>${S.index} keskiarvo</td><td><b>${fmt(r.a.stats.mean)}</b></td></tr>
+        <tr><td>Vaihteluväli</td><td>${fmt(r.a.stats.p2)} … ${fmt(r.a.stats.p98)}</td></tr>`;
     }
-    const nClear = clearScenes(f).length;
-    rows += `<tr><td>Pilvettömiä päiviä</td><td>${nClear}</td></tr>`;
-    const html = `<div class="pop"><b>${esc(f.name)}</b><table>${rows}</table>
-      <div class="hint" style="margin:4px 0 0">Päivävalikossa näkyvät nyt vain tämän pellon pilvettömät päivät. Napauta karttaa pellon ulkopuolelta poistaaksesi valinnan. Muokkaus: 🌾 Pellot.</div></div>`;
-    L.popup({ maxWidth: 300, autoPan: true }).setLatLng(latlng || f.layer.getBounds().getCenter()).setContent(html).openOn(map);
+    const html = `<div class="pop"><b>${esc(f.name)}</b><table>${rows}</table></div>`;
+    L.popup({ maxWidth: 260, autoPan: true }).setLatLng(latlng || f.layer.getBounds().getCenter()).setContent(html).openOn(map);
   }
 
   // Saarekkeiden muutos: ruudukko uusiksi, näkymä päivitetään (ei uutta kuvahakua)
@@ -1007,7 +1000,8 @@
   });
   $('setClearCache').addEventListener('click', () => {
     cloudCache = {}; saveCloud(); bandCache.clear(); imgCache.clear();
-    $('setMsg').textContent = 'Välimuisti tyhjennetty. Paina ⟳ Hae kuvat hakeaksesi uudelleen.';
+    $('setMsg').textContent = 'Välimuisti tyhjennetty. Kuvat haetaan uudelleen.';
+    RT.scenes = {}; autoRefresh();
   });
   // Ohjeet (?-painike asetuksissa). Avautuu asetusten päälle; sulkeminen palaa asetuksiin.
   $('btnHelp').addEventListener('click', () => { $('dlgHelp').showModal(); $('dlgHelp').querySelector('.dbody').scrollTop = 0; });
@@ -1025,14 +1019,27 @@
     const span = Math.round((new Date(S.end) - new Date(S.start)) / 864e5);
     S.end = t; S.start = isoDay(new Date(Date.now() - span * 864e5)); saveSettings();
   }
-  $('btnRefresh').addEventListener('click', () => {
-    if (!fields.length) { setStatus('Piirrä ensin pelto.'); return; }
-    slideWindow();
-    RT.scenes = {}; searchFields(fields.slice());
+  /* Kuvat haetaan automaattisesti: käynnistyksessä, pellon lisäyksessä/muokkauksessa,
+     asetusten muutoksessa ja kun sovellus palaa näkyviin yli 3 tunnin tauon jälkeen
+     (esim. puhelimessa auki jäänyt sovellus). Erillistä Hae kuvat -painiketta ei tarvita. */
+  const REFRESH_MS = 3 * 3600 * 1000;
+  let lastSearch = Date.now();
+  function autoRefresh() {
+    if (!fields.length || draw) return;
+    slideWindow(); lastSearch = Date.now();
+    searchFields(fields.slice());
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - lastSearch > REFRESH_MS) autoRefresh();
   });
   let locLayer = null;
   $('btnLocate').addEventListener('click', () => map.locate({ setView: true, maxZoom: 16, enableHighAccuracy: true }));
-  map.on('locationfound', e => { if (locLayer) map.removeLayer(locLayer); locLayer = L.circleMarker(e.latlng, { radius: 8, color: '#fff', fillColor: '#1a73e8', fillOpacity: 1, weight: 3 }).addTo(map); });
+  // Sijaintimerkki kuten Lämpösummassa: Leafletin sininen karttaneula
+  L.Icon.Default.imagePath = 'lib/images/';
+  map.on('locationfound', e => {
+    if (locLayer) locLayer.setLatLng(e.latlng);
+    else locLayer = L.marker(e.latlng, { title: 'Oma sijainti', keyboard: false }).addTo(map);
+  });
   map.on('locationerror', e => setStatus('Sijaintia ei saatu: ' + e.message));
 
   // ---------- Käynnistys ----------

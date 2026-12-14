@@ -34,6 +34,8 @@
   #topbar { display:flex; gap:6px; flex-wrap:wrap; }
   #topbar .btn { background:rgba(255,255,255,.15); color:#fff; border-color:rgba(255,255,255,.55); box-shadow:none; min-height:38px; }
   #topbar .btn:hover { background:rgba(255,255,255,.28); }
+  #topbar .btn .pin { width:14px; height:23px; display:block; }
+  #btnLocate { display:flex; align-items:center; justify-content:center; padding:4px 12px; }
   #topbar .btn.primary { background:#fff; color:var(--g); border-color:#fff; font-weight:bold; }
   #drawbar { position:absolute; z-index:1001; top:10px; left:56px; right:10px; max-width:560px; background:var(--bg); color:var(--fg);
     border-radius:10px; padding:10px; box-shadow:0 2px 10px rgba(0,0,0,.3); display:none; }
@@ -119,8 +121,7 @@
   <div id="topbar">
   <button class="btn primary" id="btnDraw" type="button">✏️ <span class="txt">Piirrä pelto</span></button>
   <button class="btn" id="btnFields" type="button">🌾 <span class="txt">Pellot</span></button>
-  <button class="btn" id="btnRefresh" type="button" title="Hae kuvat uudelleen">⟳ <span class="txt">Hae kuvat</span></button>
-  <button class="btn" id="btnLocate" type="button" title="Oma sijainti">📍</button>
+  <button class="btn" id="btnLocate" type="button" title="Näytä oma sijainti" aria-label="Näytä oma sijainti"><svg class="pin" viewBox="0 0 25 41" aria-hidden="true"><path d="M12.5 1C6.1 1 1 6.1 1 12.4c0 8.6 11.5 27.6 11.5 27.6S24 21 24 12.4C24 6.1 18.9 1 12.5 1z" fill="#2a81cb" stroke="#fff" stroke-width="1.6"/><circle cx="12.5" cy="12.5" r="4.6" fill="#fff"/></svg></button>
     <button class="btn" id="btnSettings" type="button" title="Asetukset">⚙️</button>
   </div>
 </header>
@@ -155,8 +156,8 @@
     <div class="prow">
       <label>Väriskaala
         <select id="selScale">
-          <option value="fixed">Kiinteä (kaikki pellot ja päivät samalla)</option>
-          <option value="common">Kaikki pellot samalla, automaattinen</option>
+          <option value="fixed">Kiinteä (vertailukelpoinen päivien välillä)</option>
+          <option value="common">Venytetty päivän arvoihin (sama kaikille pelloille)</option>
           <option value="field">Peltokohtainen (erot pellon sisällä)</option>
         </select>
       </label>
@@ -249,7 +250,7 @@
         <li>Anna pellolle nimi. Ohjelma hakee kuvat ja laskee pellon pilvisyyden jokaiselle kuvauspäivälle.</li>
         <li>Pelto väritetään valitulla indeksillä. Oletuksena näytetään viimeisin pilvetön päivä.</li>
         <li>Pellon kohdalla kartalla näkyy indeksin keskiarvo ja päivä, jolta kuva on. Jos pellolla on pilvistä valittuna päivänä, näytetään sen viimeisin pilvetön kuva ennen valittua päivää.</li>
-        <li>Napauta peltoa: pelto korostuu keltaisella, ja päivävalikossa näkyvät vain sen pilvettömät päivät (pilvisyysprosentteineen). Näet myös keskiarvon, mediaanin, vaihteluvälin ja arvon napautetussa kohdassa. Valinta poistuu, kun napautat karttaa pellon ulkopuolelta tai painat <b>✕ Kaikki pellot</b>.</li>
+        <li>Napauta peltoa: pelto korostuu keltaisella, ja päivävalikossa näkyvät vain sen pilvettömät päivät (pilvisyysprosentteineen). Avautuvassa ikkunassa näkyvät pinta-ala, indeksin keskiarvo ja vaihteluväli. Valinta poistuu, kun napautat karttaa pellon ulkopuolelta tai painat <b>✕ Kaikki pellot</b>.</li>
       </ol>
       <p>Kuvat ovat Sentinel-2-satelliitista, ja niiden tarkkuus on 10 m (punareuna- ja SWIR-kaistat 20 m). Samasta paikasta saadaan kuva 2–5 päivän välein, jos taivas on pilvetön.</p>
     </div>
@@ -259,7 +260,7 @@
       <ul>
         <li><b>🌾 Pellot</b> avaa listan, josta pellon voi näyttää kartalla, muokata, nimetä uudelleen tai poistaa. Muokkaus tehdään vain tästä listasta.</li>
         <li><b>Rajan muokkaus:</b> raahaa kulmapisteitä. Uuden pisteen saat raahaamalla sivun keskellä olevaa katkoviivaympyrää. Pisteen voi poistaa napauttamalla sitä ja painamalla <b>Poista valittu piste</b>.</li>
-        <li><b>⟳ Hae kuvat</b> hakee uudet kuvat. <b>📍</b> näyttää oman sijaintisi.</li>
+        <li>Kuvat haetaan automaattisesti: käynnistyksessä, kun pelto lisätään tai sen rajaa muutetaan, kun asetuksia muutetaan ja kun sovellus avataan uudelleen yli 3 tunnin tauon jälkeen. Sijaintipainike (sininen karttaneula) näyttää oman sijaintisi.</li>
         <li>Pellot tallentuvat tämän laitteen selaimen muistiin. Siirrä ne toiselle laitteelle Shapefile-viennillä ja -tuonnilla.</li>
       </ul>
     </div>
@@ -290,8 +291,8 @@
     <div class="card">
       <h3 id="h-skaala">Väriskaala</h3>
       <table>
-        <tr><td>Kiinteä</td><td>Sama skaala kaikille pelloille ja päiville. Värit ovat vertailukelpoisia peltojen ja päivien välillä.</td></tr>
-        <tr><td>Kaikki pellot samalla</td><td>Skaala venytetään valitun päivän arvoihin, mutta se on kaikille pelloille sama. Näyttää erot peltojen välillä selvemmin.</td></tr>
+        <tr><td>Kiinteä</td><td>Värit on sidottu indeksin tyypilliseen alueeseen (esim. NDVI 0–1). Sama arvo on aina samanvärinen kaikilla pelloilla ja kaikkina päivinä, joten värejä voi verrata päivien välillä. Kun arvot ovat lähellä toisiaan, värierot jäävät pieniksi.</td></tr>
+        <tr><td>Venytetty</td><td>Skaala venytetään valitun päivän kaikkien peltojen arvoihin (pienimmästä suurimpaan). Skaala on kaikilla pelloilla sama, joten peltoja voi verrata keskenään ja erot näkyvät selvemmin. Skaala muuttuu päivän mukana, joten värejä ei voi verrata päivien välillä.</td></tr>
         <tr><td>Peltokohtainen</td><td>Jokaisella pellolla on oma skaala (pellon arvojen 2–98 %). Näyttää erot pellon sisällä selvimmin, mutta värejä ei voi verrata peltojen välillä.</td></tr>
       </table>
       <p>Harmaa raidoitus tarkoittaa pilveä, pilven varjoa tai lunta. Nämä pikselit eivät ole mukana laskennassa.</p>
@@ -299,7 +300,7 @@
 
     <div class="card">
       <h3 id="h-vert">Vertailu toiseen päivään</h3>
-      <p>Valitse <b>Vertaa</b> ja verrattava päivä. Kartta näyttää muutoksen eli valitun päivän arvon miinus verrattavan päivän arvon. Vihreä tarkoittaa nousua, punainen laskua ja valkoinen sitä, ettei muutosta ole. Ponnahdusikkunassa näkyy keskimääräinen muutos ja muutos napautetussa kohdassa.</p>
+      <p>Valitse <b>Vertaa</b> ja verrattava päivä. Kartta näyttää muutoksen eli valitun päivän arvon miinus verrattavan päivän arvon. Vihreä tarkoittaa nousua, punainen laskua ja valkoinen sitä, ettei muutosta ole. Peltoa napauttamalla näet muutoksen keskiarvon ja vaihteluvälin.</p>
     </div>
 
     <div class="card">
@@ -322,7 +323,7 @@
         <tr><td>Koko kuvan pilvisyysraja</td><td>Esisuodatin koko 100 × 100 km kuvalle. Pidä raja korkeana (esim. 90), ettei pellon kohdalta selkeitä päiviä karsiudu.</td></tr>
         <tr><td>Peitä pilviset pikselit</td><td>Pilviset pikselit näytetään harmaina ja jätetään laskennasta pois.</td></tr>
         <tr><td>Peittävyys</td><td>Värikerroksen läpinäkyvyys ilmakuvan päällä.</td></tr>
-        <tr><td>Tyhjennä välimuisti</td><td>Poistaa tallennetut pilvisyystulokset, jolloin seuraava haku laskee ne uudelleen.</td></tr>
+        <tr><td>Tyhjennä välimuisti</td><td>Poistaa tallennetut pilvisyystulokset ja laskee ne heti uudelleen.</td></tr>
       </table>
     </div>
 

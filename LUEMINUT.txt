@@ -34,9 +34,9 @@ PELTOJEN TUONTI JA VIENTI (Pellot-ikkuna)
                     Lohkojen reiät tuodaan saarekkeina.
 
 SAAREKKEET
-  Pellon ponnahdusikkuna tai Pellot-lista > Lisää saareke. Piirrä alue pellon sisälle.
+  Pellot-lista > Lisää saareke. Piirrä alue pellon sisälle.
   Saarekkeen ruudut eivät ole mukana keskiarvossa, tilastoissa, väriskaalassa eikä pinta-alassa.
-  Saareketta napauttamalla: Muokkaa / Poista. Muutos ei vaadi uutta kuvahakua.
+  Pellot-listassa saarekkeen kohdalla: Muokkaa / Poista. Muutos ei vaadi uutta kuvahakua.
 
 AIKAVÄLI
   Oletus 12 kk. Pilvisyystulokset tallentuvat laitteelle (enintään 25 000 pelto × päivä -merkintää).
