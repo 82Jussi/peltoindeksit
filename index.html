@@ -154,14 +154,16 @@
       <label>Päivä<select id="selDate"><option value="">–</option></select></label>
     </div>
     <div class="prow">
-      <label>Väriskaala
-        <select id="selScale">
+      <label id="scaleWrap">Väriskaala
+                <select id="selScale">
           <option value="fixed">Kiinteä (vertailukelpoinen päivien välillä)</option>
           <option value="common">Venytetty päivän arvoihin (sama kaikille pelloille)</option>
           <option value="field">Peltokohtainen (erot pellon sisällä)</option>
         </select>
       </label>
-      <label class="chk"><input type="checkbox" id="chkCompare"> Vertaa</label>
+      <label class="chk" id="cmpChkWrap"><input type="checkbox" id="chkCompare"> Vertaa</label>
+              <label id="gainWrap" style="display:none">Kirkkaus <span id="gainVal" class="hint" style="margin:0;font-weight:normal"></span>
+                <input type="range" id="selGain" min="0.4" max="3" step="0.05" aria-label="Kuvan kirkkaus"></label>
       <label id="cmpWrap" style="display:none">Verrattava päivä<select id="selCmpDate"></select></label>
     </div>
     <div id="status" aria-live="polite">Piirrä pelto aloittaaksesi.</div>
@@ -236,7 +238,8 @@
       <button class="btn" type="button" data-goto="h-pellot">Pellot</button>
       <button class="btn" type="button" data-goto="h-saar">Saarekkeet</button>
       <button class="btn" type="button" data-goto="h-ind">Indeksit</button>
-      <button class="btn" type="button" data-goto="h-skaala">Väriskaala</button>
+      <button class="btn" type="button" data-goto="h-kuvat">Kuvat</button>
+            <button class="btn" type="button" data-goto="h-skaala">Väriskaala</button>
       <button class="btn" type="button" data-goto="h-vert">Vertailu</button>
       <button class="btn" type="button" data-goto="h-shp">Tuonti ja vienti</button>
       <button class="btn" type="button" data-goto="h-aset">Asetukset</button>
@@ -285,11 +288,26 @@
         <tr><td>SAVI</td><td>Maaperäkorjattu indeksi, jota kannattaa käyttää alkukesällä, kun kasvusto on harvaa ja maata näkyy.</td></tr>
         <tr><td>NDMI</td><td>Kasvuston kosteus. Kuivuusstressi näkyy laskuna.</td></tr>
         <tr><td>NDWI</td><td>Vesi ja märkyys. Avovesi on positiivinen, kasvillisuus negatiivinen.</td></tr>
+                  <tr><td>MSAVI2</td><td>Maaperäkorjattu indeksi ilman säätökerrointa. Paras alkukesällä, kun kasvusto on harvaa ja paljasta maata näkyy paljon.</td></tr>
+                  <tr><td>EVI2</td><td>EVI:n kaksikaistainen versio. Erottelee eroja tiheässä kasvustossa NDVI:tä paremmin.</td></tr>
+                  <tr><td>CI Red Edge</td><td>Lehtivihreäindeksi (NIR / punareuna − 1). Reagoi lehtivihreän määrään; hyödyllinen kasvuston erojen ja mahdollisen typpitilan vaihtelun tarkasteluun. Ei yksin todista typpipuutetta.</td></tr>
+                  <tr><td>BSI</td><td>Paljaan maan indeksi. Korkea arvo (ruskea) = paljas maa, matala (vihreä) = kasvillisuus. Hyvä keväällä ja muokkauksen jälkeen.</td></tr>
+                  <tr><td>NBR</td><td>Herkkä kasvuston vaurioille ja voimakkaille muutoksille (esim. tulva, raekuuro, puinti). Toimii hyvin vertailutilassa.</td></tr>
       </table>
     </div>
 
     <div class="card">
-      <h3 id="h-skaala">Väriskaala</h3>
+          <h3 id="h-kuvat">Satelliittikuvat (RGB ja vääräväri)</h3>
+          <table>
+            <tr><td>RGB</td><td>Luonnolliset värit kuten valokuvassa. Tarkkuus 10 m: näkyvät pellon suuret värierot, paljas maa, märät alueet ja suuremmat vauriot, mutta eivät yksittäiset kasvit tai kapeat ajourat.</td></tr>
+            <tr><td>Vääräväri</td><td>Lähi-infrapuna näytetään punaisena. Elinvoimainen kasvusto näkyy kirkkaanpunaisena, heikompi tummemman punaisena, paljas maa sinertävän harmaana ja vesi tummana. Kasvuston erot erottuvat usein paremmin kuin RGB-kuvassa.</td></tr>
+            <tr><td>Kirkkaus</td><td>Kun kuva on valittu, väriskaalan tilalla on kirkkaussäädin. Säätö ei hae kuvaa uudelleen.</td></tr>
+          </table>
+          <p>Kuvista ei lasketa keskiarvoa eikä vertailua. Peltoa napauttamalla näet pinta-alan. Värikerroksen peittävyyttä voi säätää asetuksista, jolloin kuvaa voi verrata ilmakuvaan.</p>
+        </div>
+    
+        <div class="card">
+          <h3 id="h-skaala">Väriskaala</h3>
       <table>
         <tr><td>Kiinteä</td><td>Värit on sidottu indeksin tyypilliseen alueeseen (esim. NDVI 0–1). Sama arvo on aina samanvärinen kaikilla pelloilla ja kaikkina päivinä, joten värejä voi verrata päivien välillä. Kun arvot ovat lähellä toisiaan, värierot jäävät pieniksi.</td></tr>
         <tr><td>Venytetty</td><td>Skaala venytetään valitun päivän kaikkien peltojen arvoihin (pienimmästä suurimpaan). Skaala on kaikilla pelloilla sama, joten peltoja voi verrata keskenään ja erot näkyvät selvemmin. Skaala muuttuu päivän mukana, joten värejä ei voi verrata päivien välillä.</td></tr>

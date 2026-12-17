@@ -245,7 +245,20 @@
     NDMI: { name: 'NDMI – kasvuston kosteus', bands: ['nir', 'swir16'], range: [-0.3, 0.5], cmap: 'moist', diff: 0.25,
       f: b => (b.nir - b.swir16) / (b.nir + b.swir16) },
     NDWI: { name: 'NDWI – vesi / märkyys', bands: ['green', 'nir'], range: [-0.8, 0.2], cmap: 'moist', diff: 0.25,
-      f: b => (b.green - b.nir) / (b.green + b.nir) }
+      f: b => (b.green - b.nir) / (b.green + b.nir) },
+    MSAVI2: { name: 'MSAVI2 – harva kasvusto (alkukesä)', bands: ['nir', 'red'], range: [0, 0.8], cmap: 'veg', diff: 0.25,
+      f: b => (2 * b.nir + 1 - Math.sqrt(Math.max(0, (2 * b.nir + 1) ** 2 - 8 * (b.nir - b.red)))) / 2 },
+    EVI2: { name: 'EVI2 – tiheä kasvusto', bands: ['nir', 'red'], range: [0, 1], cmap: 'veg', diff: 0.3,
+      f: b => 2.5 * (b.nir - b.red) / (b.nir + 2.4 * b.red + 1) },
+    CIRE: { name: 'CI Red Edge – lehtivihreä', bands: ['nir', 'rededge1'], range: [0, 4], cmap: 'veg', diff: 1,
+      f: b => b.nir / b.rededge1 - 1 },
+    BSI: { name: 'BSI – paljas maa', bands: ['swir16', 'red', 'nir', 'blue'], range: [-0.5, 0.3], cmap: 'soil', diff: 0.2,
+      f: b => ((b.swir16 + b.red) - (b.nir + b.blue)) / ((b.swir16 + b.red) + (b.nir + b.blue)) },
+    NBR: { name: 'NBR – kasvuston vauriot ja muutokset', bands: ['nir', 'swir22'], range: [-0.2, 0.8], cmap: 'veg', diff: 0.3,
+      f: b => (b.nir - b.swir22) / (b.nir + b.swir22) },
+    // Kuvat (ei indeksiarvoa): kaistat näytetään suoraan väreinä
+    RGB: { name: 'RGB – luonnolliset värit', image: true, bands: ['red', 'green', 'blue'], max: 0.18 },
+    FCIR: { name: 'Vääräväri – kasvillisuus (NIR-R-G)', image: true, bands: ['nir', 'red', 'green'], max: [0.45, 0.18, 0.18] }
   };
 
   function computeIndex(key, bands, mask) {
@@ -278,7 +291,8 @@
   const CMAPS = {
     veg: [[0, [165, 0, 38]], [0.2, [244, 109, 67]], [0.4, [254, 224, 139]], [0.6, [166, 217, 106]], [0.8, [26, 152, 80]], [1, [0, 90, 40]]],
     moist: [[0, [140, 81, 10]], [0.25, [216, 179, 101]], [0.5, [246, 232, 195]], [0.75, [90, 180, 172]], [1, [1, 80, 140]]],
-    diff: [[0, [178, 24, 43]], [0.25, [239, 138, 98]], [0.5, [247, 247, 247]], [0.75, [127, 191, 123]], [1, [27, 120, 55]]]
+    soil: [[0, [0, 104, 55]], [0.35, [166, 217, 106]], [0.6, [254, 224, 139]], [0.8, [191, 129, 45]], [1, [120, 60, 20]]],
+        diff: [[0, [178, 24, 43]], [0.25, [239, 138, 98]], [0.5, [247, 247, 247]], [0.75, [127, 191, 123]], [1, [27, 120, 55]]]
   };
   function colorAt(cmap, t) {
     const s = CMAPS[cmap];
@@ -309,10 +323,11 @@
     cw = Math.max(2, Math.round(cw / sc)); ch = Math.max(2, Math.round(ch / sc));
     const full = new Float32Array(grid.w * grid.h).fill(NaN);
     const fullBad = new Uint8Array(grid.w * grid.h);
-    const has = new Uint8Array(grid.w * grid.h);
+    const pos = new Int32Array(grid.w * grid.h).fill(-1); // ruutu -> pellon pikselin indeksi
     for (let k = 0; k < grid.n; k++) {
-      const c = grid.cellIndex[k]; full[c] = values[k]; has[c] = 1; if (bad && bad[k]) fullBad[c] = 1;
+      const c = grid.cellIndex[k]; full[c] = values[k]; pos[c] = k; if (bad && bad[k]) fullBad[c] = 1;
     }
+    const colorFn = opts && opts.color;
     const img = new Uint8ClampedArray(cw * ch * 4);
     const [lo, hi] = range, span = (hi - lo) || 1;
     for (let j = 0; j < ch; j++) {
@@ -332,12 +347,27 @@
         } else if (Number.isNaN(v)) {
           img[o] = img[o + 1] = img[o + 2] = 160; img[o + 3] = 90;
         } else {
-          const col = colorAt(cmap, (v - lo) / span);
+          const col = colorFn ? colorFn(pos[c]) : colorAt(cmap, (v - lo) / span);
           img[o] = col[0]; img[o + 1] = col[1]; img[o + 2] = col[2]; img[o + 3] = 255;
         }
       }
     }
     return { width: cw, height: ch, data: img, bounds: [[S, Wl], [N, E]] };
+  }
+
+  /* RGB- ja väärävärikuva: kolme kaistaa (heijastus) -> värit.
+     max = heijastus, joka näytetään täytenä värinä (kaistakohtainen tai yhteinen);
+     gain = kirkkauskerroin; gamma 0.8 tuo tummat sävyt esiin. Sama venytys kaikille
+     päiville, joten kuvat ovat vertailukelpoisia. */
+  function renderRGB(grid, r, g, b, bad, max, gain) {
+    const mx = Array.isArray(max) ? max : [max, max, max];
+    const k = gain || 1, gam = 0.8;
+    const tone = (v, m) => (v > 0 ? Math.round(255 * Math.min(1, Math.pow(v * k / m, gam))) : 0);
+    const vals = new Float32Array(r.length);
+    for (let i = 0; i < r.length; i++) vals[i] = Number.isNaN(r[i]) || Number.isNaN(g[i]) || Number.isNaN(b[i]) ? NaN : 0;
+    return renderField(grid, vals, bad, [0, 1], null, {
+      color: idx => [tone(r[idx], mx[0]), tone(g[idx], mx[1]), tone(b[idx], mx[2])]
+    });
   }
 
   // Arvo yksittäisessä pisteessä
@@ -355,6 +385,6 @@
 
   const api = { zoneForLon, ll2utm, utm2ll, epsgInfo, pointInRing, inAnyHole, ringAreaM2, buildGrid, gridCoordsIn,
     imageEpsg, sampleImage, cloudStats, SCL_BAD, INDICES, computeIndex, stats, CMAPS, colorAt, cssGradient,
-    renderField, valueAt };
+    renderField, renderRGB, valueAt };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PeltoCore = api;
 })(typeof self !== 'undefined' ? self : this);

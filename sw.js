@@ -1,6 +1,6 @@
 /* Peltoindeksit – service worker: sovelluksen tiedostot välimuistiin (toimii ilman verkkoa käynnistyksessä).
    Satelliittidata, STAC-haut ja karttatiilet haetaan aina verkosta. */
-const VERSION = 'peltoindeksit-v9';
+const VERSION = 'peltoindeksit-v10';
 const APP = ['./', './index.html', './app.js', './core.js', './shp.js', './lib/jszip.min.js', './manifest.webmanifest',
   './lib/leaflet.js', './lib/leaflet.css', './lib/geotiff.js',
   './lib/images/layers.png', './lib/images/layers-2x.png', './lib/images/marker-icon.png', './lib/images/marker-icon-2x.png', './lib/images/marker-shadow.png',

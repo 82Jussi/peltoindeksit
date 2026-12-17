@@ -1,6 +1,7 @@
 PELTOINDEKSIT – Sentinel-2 PWA
 ==============================
-NDVI, NDRE, GNDVI, EVI, SAVI, NDMI ja NDWI pelloille Sentinel-2-kuvista.
+NDVI, NDRE, GNDVI, EVI, SAVI, NDMI, NDWI, MSAVI2, EVI2, CI Red Edge, BSI ja NBR sekä
+RGB- ja väärävärikuvat pelloille Sentinel-2-kuvista.
 Ei tunnuksia eikä palvelinta: kuvat haetaan Earth Search -luettelosta (Element 84 / AWS).
 
 TIEDOSTOT (kaikki juurikansiossa, paitsi lib/)

@@ -5,7 +5,7 @@
   const STAC = 'https://earth-search.aws.element84.com/v1';
   const BAND_KEYS = {
     red: ['red', 'B04'], green: ['green', 'B03'], blue: ['blue', 'B02'], nir: ['nir', 'B08'],
-    rededge1: ['rededge1', 'B05'], swir16: ['swir16', 'B11'], scl: ['scl', 'SCL']
+    rededge1: ['rededge1', 'B05'], swir16: ['swir16', 'B11'], swir22: ['swir22', 'B12'], scl: ['scl', 'SCL']
   };
   const MIN_COVER = 80; // % pellosta oltava kuvan data-alueella
 
@@ -38,7 +38,7 @@
   const minusMonths = (d, m) => { const x = new Date(d); x.setMonth(x.getMonth() - m); return x; };
   const defStart = minusMonths(today, 12);
   const S = Object.assign({
-    start: isoDay(defStart), end: isoDay(today), fieldCloud: 10, sceneCloud: 90, mask: true, opacity: 0.9,
+      start: isoDay(defStart), end: isoDay(today), fieldCloud: 10, sceneCloud: 90, mask: true, opacity: 0.9,
     collection: 'sentinel-2-l2a', endToday: true, index: 'NDVI', scale: 'fixed', basemap: 'Ilmakuva'
   }, store.get('settings', {}));
   const saveSettings = () => store.set('settings', S);
@@ -135,8 +135,15 @@
 
   // ---------- Käyttöliittymän perusosat ----------
   const selIndex = $('selIndex'), selDate = $('selDate'), selScale = $('selScale'), selCmpDate = $('selCmpDate');
-  Object.entries(C.INDICES).forEach(([k, d]) => selIndex.add(new Option(d.name, k)));
+  // Indeksit ja kuvat omina ryhminään valikossa
+  [['Indeksit', false], ['Satelliittikuvat', true]].forEach(([label, img]) => {
+    const g = document.createElement('optgroup'); g.label = label;
+    Object.entries(C.INDICES).filter(([, d]) => !!d.image === img).forEach(([k, d]) => g.appendChild(new Option(d.name, k)));
+    selIndex.appendChild(g);
+  });
+  if (!C.INDICES[S.index]) S.index = 'NDVI';
   selIndex.value = S.index; selScale.value = S.scale;
+  const isImage = () => !!(C.INDICES[S.index] && C.INDICES[S.index].image);
 
   function setStatus(msg) { $('status').textContent = msg; if (typeof updateSummary === 'function') updateSummary(); }
   function setProgress(frac) {
@@ -156,7 +163,7 @@
   const panel = $('panel'), handle = $('panelHandle');
   function updateSummary() {
     const d = RT.date ? fmtDate(RT.date) : '–';
-    const cmp = RT.compare && RT.cmpDate && RT.cmpDate !== RT.date ? ` vs. ${fmtDate(RT.cmpDate)}` : '';
+    const cmp = !isImage() && RT.compare && RT.cmpDate && RT.cmpDate !== RT.date ? ` vs. ${fmtDate(RT.cmpDate)}` : '';
     const sf = selField();
     $('panelSummary').textContent = `▲ ${sf ? sf.name + ' · ' : ''}${S.index} · ${d}${cmp}`;
   }
@@ -201,15 +208,31 @@
   /* Väriskaalan valikkotekstit valitun indeksin mukaan:
      kiinteä = indeksin tyypillinen alue (sama kaikille päiville), venytetty = valitun päivän arvot. */
   function updateScaleLabels() {
-    const d = C.INDICES[S.index];
+      const d = C.INDICES[S.index];
+      // Kuvilla ei ole väriskaalaa eikä vertailua: niiden tilalla kirkkaussäädin
+      const img = !!d.image;
+      $('scaleWrap').style.display = img ? 'none' : '';
+      $('cmpChkWrap').style.display = img ? 'none' : '';
+      $('cmpWrap').style.display = !img && RT.compare ? '' : 'none';
+      $('gainWrap').style.display = img ? '' : 'none';
+          if (img) return;
     const n = v => String(v).replace('.', ',');
     selScale.options[0].text = `Kiinteä ${n(d.range[0])}…${n(d.range[1])} (vertailukelpoinen päivien välillä)`;
     selScale.options[1].text = 'Venytetty päivän arvoihin (sama kaikille pelloille)';
     selScale.options[2].text = 'Peltokohtainen (erot pellon sisällä)';
   }
   updateScaleLabels();
-  selIndex.addEventListener('change', () => { S.index = selIndex.value; saveSettings(); updateScaleLabels(); refreshView(); });
+  selIndex.addEventListener('change', () => { S.index = selIndex.value; saveSettings(); updateScaleLabels(); gainTxt(); refreshView(); });
   selScale.addEventListener('change', () => { S.scale = selScale.value; saveSettings(); renderAll(); });
+    // Kuvan kirkkaus: piirretään uudelleen ilman uutta latausta
+    // Kirkkaus muistetaan erikseen RGB- ja väärävärikuvalle
+      if (!S.gains || typeof S.gains !== 'object') S.gains = { RGB: 1, FCIR: 1 };
+      const gainEl = $('selGain');
+      const curGain = () => S.gains[S.index] || 1;
+      const gainTxt = () => { gainEl.value = curGain(); $('gainVal').textContent = Math.round(curGain() * 100) + ' %'; };
+      gainTxt();
+      gainEl.addEventListener('input', () => { S.gains[S.index] = Math.min(3, Math.max(0.4, Number(gainEl.value) || 1)); gainTxt(); renderAll(); });
+    gainEl.addEventListener('change', saveSettings);
   selDate.addEventListener('change', () => { if (!selDate.value) return; RT.date = selDate.value; map.closePopup(); refreshView(); });
   selCmpDate.addEventListener('change', () => { if (!selCmpDate.value) return; RT.cmpDate = selCmpDate.value; map.closePopup(); refreshView(); });
   $('selClear').addEventListener('click', () => selectField(null));
@@ -504,11 +527,15 @@
     if (!sc) return { state: 'none' };
     if (!isClear(sc)) return { state: 'cloudy', cloud: sc.cloudPct, cover: sc.coverPct };
     const def = C.INDICES[S.index];
-    const scl = await loadBand(f, sc.item, 'scl');
-    const bands = {};
-    await Promise.all(def.bands.map(async b => { bands[b] = await loadBand(f, sc.item, b); }));
-    const bad = new Uint8Array(f.grid.n);
-    for (let k = 0; k < bad.length; k++) bad[k] = C.SCL_BAD.has(scl[k]) ? 1 : 0;
+        const scl = await loadBand(f, sc.item, 'scl');
+        const bands = {};
+        await Promise.all(def.bands.map(async b => { bands[b] = await loadBand(f, sc.item, b); }));
+        const bad = new Uint8Array(f.grid.n);
+        for (let k = 0; k < bad.length; k++) bad[k] = C.SCL_BAD.has(scl[k]) ? 1 : 0;
+        if (def.image) {
+          // RGB / vääräväri: kaistat sellaisenaan, ei tilastoja
+          return { state: 'ok', date, image: true, rgb: def.bands.map(b => bands[b]), bad: S.mask ? bad : null, stats: null, cloud: sc.cloudPct, item: sc.item };
+        }
     const mask = S.mask ? Uint8Array.from(bad, b => b ? 0 : 1) : null;
     const values = C.computeIndex(S.index, bands, mask);
     return { state: 'ok', date, values, bad: S.mask ? bad : null, stats: C.stats(values, f.grid.inner), cloud: sc.cloudPct, item: sc.item };
@@ -523,8 +550,8 @@
   async function refreshView() {
     const token = ++RT.viewToken;
     if (!RT.date || !fields.length) { clearView(); return; }
-    const cmp = RT.compare && RT.cmpDate && RT.cmpDate !== RT.date;
-    setStatus(`Ladataan ${S.index} ${fmtDate(RT.date)}${cmp ? ' ja ' + fmtDate(RT.cmpDate) : ''}…`);
+    const cmp = !isImage() && RT.compare && RT.cmpDate && RT.cmpDate !== RT.date;
+        setStatus(`Ladataan ${S.index} ${fmtDate(RT.date)}${cmp ? ' ja ' + fmtDate(RT.cmpDate) : ''}…`);
     setProgress(0);
     const res = {};
     await pool(fields.map(f => async () => {
@@ -581,8 +608,9 @@
 
   const shortDate = d => { const [y, m, dd] = d.split('-'); return `${+dd}.${+m}.`; };
   function renderAll() {
-    overlayGroup.clearLayers();
-    if (!RT.date) return;
+      overlayGroup.clearLayers();
+      if (!RT.date) return;
+      if (isImage()) { renderImages(); return; }
     const def = C.INDICES[S.index], cmp = RT.resultCmp;
     const ranges = rangesFor();
     const cmap = cmp ? 'diff' : def.cmap;
@@ -626,6 +654,43 @@
     setStatus(msg + '. Napauta peltoa nähdäksesi sen päivät ja tiedot.');
   }
 
+  // RGB- ja väärävärikuvien piirto
+  function renderImages() {
+    const def = C.INDICES[S.index];
+    let shown = 0, none = 0, errors = 0;
+    const used = new Set();
+    fields.forEach(f => {
+      const r = RT.results[f.id];
+      if (!r) { f.layer.setTooltipContent(esc(f.name)); return; }
+      let label;
+      if (r.a.state === 'ok' && r.a.image) {
+        const [R, G, B] = r.a.rgb;
+        const img = C.renderRGB(f.grid, R, G, B, r.a.bad, def.max, curGain());
+        const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+        cv.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+        L.imageOverlay(cv.toDataURL(), img.bounds, { opacity: Number(S.opacity), pane: 'indexPane', interactive: false }).addTo(overlayGroup);
+        shown++; used.add(r.a.date);
+        label = `${S.index === 'RGB' ? 'RGB' : 'Vääräväri'} · ${fmtDate(r.a.date)}`;
+      } else if (r.a.state === 'error') { errors++; label = 'latausvirhe'; }
+      else { none++; label = `ei pilvetöntä kuvaa ≤ ${fmtDate(RT.date)}`; }
+      f.layer.setTooltipContent(`<b>${esc(f.name)}</b><br>${label}`);
+    });
+    RT.usedA = used; RT.usedB = new Set();
+    const lg = $('legend');
+    const d1 = used.size === 1 ? ` ${fmtDate([...used][0])}` : ' (päivä pellon kohdalla)';
+    const info = S.index === 'RGB'
+      ? 'Luonnolliset värit (10 m). Säädä kirkkautta paneelista.'
+      : 'Kirkkaanpunainen = elinvoimainen kasvusto, tummanpunainen = heikompi, sinertävä/harmaa = paljas maa, tumma = vesi.';
+    lg.innerHTML = `<div><b>${esc(def.name.split(' – ')[0])}${d1}</b></div><div class="hint" style="margin:2px 0 0">${info}</div>
+      ${S.mask ? '<div class="hint" style="margin:2px 0 0">Harmaa raidoitus = pilvi, varjo tai lumi</div>' : ''}`;
+    lg.style.display = 'block';
+    placeLegend();
+    let msg = `${shown}/${fields.length} peltoa näytetty`;
+    if (none) msg += ` · ${none} ilman kuvaa`;
+    if (errors) msg += ` · ${errors} virhettä`;
+    setStatus(msg + '.');
+  }
+
   function renderLegend(range, cmap, cmp) {
     const lg = $('legend');
     const one = s => s && s.size === 1 ? [...s][0] : null;
@@ -654,8 +719,8 @@
     if (r && cmp && r.diffStats) {
       rows += `<tr><td>Δ${S.index} keskiarvo</td><td><b>${fmtSigned(r.diffStats.mean)}</b></td></tr>
         <tr><td>Vaihteluväli</td><td>${fmtSigned(r.diffStats.p2)} … ${fmtSigned(r.diffStats.p98)}</td></tr>`;
-    } else if (r && r.a.state === 'ok' && r.a.stats) {
-      rows += `<tr><td>${S.index} keskiarvo</td><td><b>${fmt(r.a.stats.mean)}</b></td></tr>
+    } else if (r && r.a.state === 'ok' && r.a.stats && !r.a.image) {
+          rows += `<tr><td>${S.index} keskiarvo</td><td><b>${fmt(r.a.stats.mean)}</b></td></tr>
         <tr><td>Vaihteluväli</td><td>${fmt(r.a.stats.p2)} … ${fmt(r.a.stats.p98)}</td></tr>`;
     }
     const html = `<div class="pop"><b>${esc(f.name)}</b><table>${rows}</table></div>`;
